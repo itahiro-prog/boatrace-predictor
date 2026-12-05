@@ -1,5 +1,5 @@
 from datetime import date
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -153,13 +153,9 @@ def read_csv_auto_encoding(source) -> pd.DataFrame:
     for enc in ("utf-8-sig", "utf-8", "cp932", "shift_jis"):
         try:
             text = raw.decode(enc)
-            from io import StringIO
-
             return pd.read_csv(StringIO(text))
         except Exception:
             continue
-
-    from io import StringIO
 
     return pd.read_csv(StringIO(raw.decode("utf-8", errors="replace")))
 
@@ -220,8 +216,6 @@ def tally_race_df(race_df: pd.DataFrame) -> pd.DataFrame:
         b3 = int(row["3着"])
         boats_in_race = [b for b in (b1, b2, b3) if 1 <= b <= 6]
 
-        # 1〜6艇すべてが出走した前提（または入力された着順から加算）
-        # 1着・2着・3着が入力されているレースは6艇出走として扱い、未入力レースは0回
         if len(boats_in_race) > 0:
             for b in range(1, 7):
                 counts[b]["出走回数"] += 1
@@ -248,11 +242,10 @@ def tally_race_df(race_df: pd.DataFrame) -> pd.DataFrame:
 
 def compute_probabilities(past_df: pd.DataFrame, prior_weight: float = 5.0) -> pd.DataFrame:
     """
-    過去データ（1着・2着・3着・出走回数）から滑らかにした入賞確率を計算する。
-    prior_weight が大きいほど初期の均等重み（事前分布）が強くなる。
+    過去データ（1着・2着・3着・出走回数）から入賞確率を計算する。
+    prior_weight が大きいほど事前分布の重みが強くなる。
     """
     norm = normalize_past_df(past_df)
-    # 初期の事前確率目安（内枠有利のゆるやかな基準）
     base_1st = np.array([0.45, 0.18, 0.14, 0.10, 0.08, 0.05])
     base_2nd = np.array([0.22, 0.22, 0.18, 0.15, 0.13, 0.10])
     base_3rd = np.array([0.14, 0.18, 0.20, 0.18, 0.16, 0.14])
@@ -269,8 +262,6 @@ def compute_probabilities(past_df: pd.DataFrame, prior_weight: float = 5.0) -> p
         p1 = (w1 + prior_weight * base_1st[idx]) / denom if denom > 0 else base_1st[idx]
         p2 = (w2 + prior_weight * base_2nd[idx]) / denom if denom > 0 else base_2nd[idx]
         p3 = (w3 + prior_weight * base_3rd[idx]) / denom if denom > 0 else base_3rd[idx]
-
-        # 3連対率（3着以内に入る確率の目安：p1 + p2 + p3 を 0〜1 に収める）
         p_top3 = min(1.0, max(0.0, p1 + p2 + p3))
 
         rows.append(
@@ -294,8 +285,10 @@ with st.sidebar:
         """
         1. **開催場と日付を選択**：画面一番上で開催場（12場）を選び、対象日を指定します。
         2. **1R〜12Rを入力（またはCSV読込）**：着順（`1`〜`6`、`0`は未入力）を入力するか、1R〜12R結果CSVをアップロードします。
-        3. **過去データへ反映**：内容を確認したら「過去データに足し算」を押して `venues/{開催場}.csv` に加算します。
-        4. **CSV保存・ダウンロード**：必要に応じて日付付きCSV保存やブラウザダウンロードを行います。
+        3. **過去データへ反映**：
+           - **過去データに足し算**：既存の `venues/{開催場}.csv` に今回の集計を加算します。
+           - **過去データを上書き**：`venues/{開催場}.csv` を今回の集計で上書きします。
+        4. **CSV保存・ダウンロード**：日付付きCSV保存やブラウザダウンロードを行います。
         """
     )
     st.divider()
@@ -334,7 +327,6 @@ with top_col2:
         key="top_date_input",
     )
 
-# 開催場ごとの過去データ読み込み・セッション初期化
 past_state_key = f"past_df_{selected_venue}"
 race_state_key = f"race_df_{selected_venue}_{selected_date.isoformat()}"
 
@@ -424,21 +416,19 @@ edited_race_df = st.data_editor(
 normalized_race_df = normalize_race_df(edited_race_df)
 st.session_state[race_state_key] = normalized_race_df
 
-# 重複艇番チェック
 dup_races = find_duplicate_races(normalized_race_df)
 if dup_races:
     st.warning(
         f"⚠️ 同一レース内で1着・2着・3着の艇番が重複しています: {', '.join(dup_races)}"
     )
 
-# 当日分の自動集計プレビュー
 tally_df = tally_race_df(normalized_race_df)
 with st.expander("本日の1R〜12R 自動集計プレビューを見る", expanded=False):
     st.dataframe(tally_df, use_container_width=True, hide_index=True)
 
 
-# --- アクションボタン（日付付きCSV保存・過去データへ足し算・リセット） ---
-act_col1, act_col2, act_col3 = st.columns(3)
+# --- アクションボタン（日付付きCSV保存・過去データへ足し算・過去データを上書き・リセット） ---
+act_col1, act_col2, act_col3, act_col4 = st.columns(4)
 
 with act_col1:
     if st.button("💾 日付付きCSV保存", use_container_width=True):
@@ -464,37 +454,16 @@ with act_col2:
             st.rerun()
 
 with act_col3:
-    if st.button("🔄 1R〜12R入力をクリア", use_container_width=True):
-        st.session_state[race_state_key] = default_race_df()
-        st.rerun()
+    if st.button("📝 過去データを上書き", use_container_width=True):
+        if dup_races:
+            st.error(
+                f"重複艇番があるため上書きを中止しました: {', '.join(dup_races)}"
+            )
+        else:
+            overwritten_past = normalize_past_df(tally_df)
+            st.session_state[past_state_key] = overwritten_past
+            save_past_df(overwritten_past, past_path)
+            st.success(f"{selected_venue} の過去データ（`{past_path}`）を今回の集計で上書きしました。")
+            st.rerun()
 
-
-st.divider()
-
-
-# --- CSVダウンロードエリア ---
-st.subheader("📥 CSVダウンロード")
-dl_col1, dl_col2 = st.columns(2)
-
-with dl_col1:
-    st.download_button(
-        label="⬇️ 1R〜12R結果CSVをダウンロード",
-        data=df_to_csv_bytes(normalized_race_df),
-        file_name=f"{selected_venue}_{selected_date.isoformat()}.csv",
-        mime="text/csv",
-        use_container_width=True,
-    )
-
-with dl_col2:
-    st.download_button(
-        label=f"⬇️ {selected_venue} 過去データCSVをダウンロード",
-        data=df_to_csv_bytes(past_df),
-        file_name=f"{selected_venue}_past.csv",
-        mime="text/csv",
-        use_container_width=True,
-    )
-
-
-# --- 現在の過去データ一覧 ---
-with st.expander(f"📁 {selected_venue} の現在の過去データ（`{past_path}`）を表示", expanded=False):
-    st.dataframe(past_df, use_container_width=True, hide_index=True)
+with act_col4
