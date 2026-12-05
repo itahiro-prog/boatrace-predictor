@@ -309,7 +309,36 @@ with col_add:
 
 if already_added:
     st.info(f"`{selected_venue}`（{date_str}）のデータは過去データへ反映済みです。")
+# --- ダウンロードボタン群（1R〜12R結果CSV / 過去データCSV） ---
+current_past_for_dl = (
+    updated_past if "updated_past" in locals() else past_df
+)
 
+race_csv_bytes = active_races_df.to_csv(index=False, encoding="utf-8-sig").encode("utf-8-sig")
+past_csv_bytes = current_past_for_dl.to_csv(index=False, encoding="utf-8-sig").encode("utf-8-sig")
+
+st.caption("▼ ブラウザからCSVをダウンロード（iPhone・別PC・クラウド利用時のバックアップ用）")
+col_dl_race, col_dl_past = st.columns(2)
+
+with col_dl_race:
+    st.download_button(
+        label=f"1R〜12R結果CSVをダウンロード（{selected_venue}_{date_str}.csv）",
+        data=race_csv_bytes,
+        file_name=f"{selected_venue}_{date_str}.csv",
+        mime="text/csv",
+        use_container_width=True,
+        key=f"dl_race_btn_{session_key}",
+    )
+
+with col_dl_past:
+    st.download_button(
+        label=f"過去データCSVをダウンロード（{selected_venue}_過去データ.csv）",
+        data=past_csv_bytes,
+        file_name=f"{selected_venue}_過去データ.csv",
+        mime="text/csv",
+        use_container_width=True,
+        key=f"dl_past_btn_{selected_venue}_{date_str}",
+    )
 st.divider()
 
 # 3. 本日の入賞確率予想とグラフ表示
