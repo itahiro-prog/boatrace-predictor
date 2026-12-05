@@ -467,4 +467,22 @@ with act_col3:
             st.rerun()
 
 with act_col4:
-    
+    if st.button("🔄 1R〜12R入力をクリア", use_container_width=True):
+        st.session_state[race_state_key] = default_race_df()
+        st.rerun()
+
+
+st.divider()
+
+
+# --- CSVダウンロードエリア ---
+st.subheader("📥 CSVダウンロード")
+dl_col1, dl_col2 = st.columns(2)
+
+with dl_col1:
+    st.download_button(
+        label="⬇️ 1R〜12R結果CSVをダウンロード",
+        data=df_to_csv_bytes(normalized_race_df),
+        file_name=f"{selected_venue}_{selected_date.isoformat()}.csv",
+        mime="text/csv",
+        use_container_width=True,
