@@ -340,6 +340,46 @@ with col_dl_past:
         key=f"dl_past_btn_{selected_venue}_{date_str}",
     )
 st.divider()
+# --- CSVアップロード機能（過去データCSV / 1R〜12R結果CSV） ---
+st.caption("▼ 手元のCSVファイルを画面から読み込む")
+col_up_past, col_up_race = st.columns(2)
+
+with col_up_past:
+    uploaded_past = st.file_uploader(
+        "過去データCSVをアップロード",
+        type=["csv"],
+        key=f"up_past_{selected_venue}",
+    )
+    if uploaded_past is not None:
+        past_up_key = f"past_{selected_venue}_{uploaded_past.file_id}"
+        if st.session_state.get("last_uploaded_past_key") != past_up_key:
+            try:
+                loaded_past_up = normalize_past_df(pd.read_csv(uploaded_past))
+                loaded_past_up.to_csv(past_csv_path, index=False, encoding="utf-8-sig")
+                st.session_state["last_uploaded_past_key"] = past_up_key
+                st.success(f"過去データCSVを読み込み、`{past_csv_path}` に反映しました。")
+                st.rerun()
+            except Exception as e:
+                st.error(f"過去データCSVの読み込みに失敗しました: {e}")
+
+with col_up_race:
+    uploaded_race = st.file_uploader(
+        "1R〜12R結果CSVをアップロード",
+        type=["csv"],
+        key=f"up_race_{session_key}",
+    )
+    if uploaded_race is not None:
+        race_up_key = f"race_{session_key}_{uploaded_race.file_id}"
+        if st.session_state.get("last_uploaded_race_key") != race_up_key:
+            try:
+                loaded_race_up = normalize_race_df(pd.read_csv(uploaded_race))
+                st.session_state["venue_race_inputs"][session_key] = loaded_race_up
+                loaded_race_up.to_csv(saved_path, index=False, encoding="utf-8-sig")
+                st.session_state["last_uploaded_race_key"] = race_up_key
+                st.success(f"1R〜12R結果CSVを読み込み、`{session_key}` に反映しました。")
+                st.rerun()
+            except Exception as e:
+                st.error(f"1R〜12R結果CSVの読み込みに失敗しました: {e}")
 
 # 3. 本日の入賞確率予想とグラフ表示
 st.subheader("3. 本日の入賞確率予想とグラフ表示")
