@@ -68,7 +68,6 @@ if page == "使い方・説明書":
 
     st.stop()
 
-
 # --- ここから「入賞確率予想アプリ」 ---
 VENUES_DIR = Path("venues")
 RESULTS_DIR = Path("results")
