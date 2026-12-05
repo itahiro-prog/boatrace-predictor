@@ -485,4 +485,5 @@ with dl_col1:
         data=df_to_csv_bytes(normalized_race_df),
         file_name=f"{selected_venue}_{selected_date.isoformat()}.csv",
         mime="text/csv",
-        use_container_width=True,
+        use_container_width=True,    )
+    
