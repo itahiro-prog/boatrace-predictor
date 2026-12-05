@@ -466,4 +466,5 @@ with act_col3:
             st.success(f"{selected_venue} の過去データ（`{past_path}`）を今回の集計で上書きしました。")
             st.rerun()
 
-with act_col4
+with act_col4:
+    
