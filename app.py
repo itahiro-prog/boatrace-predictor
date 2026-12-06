@@ -1029,6 +1029,7 @@ else:
             parse_errors.append(race_label)
         else:
             current_race_df.loc[idx, ["1着", "2着", "3着"]] = [parsed[0], parsed[1], parsed[2]]
+            
 
 normalized_race_df = normalize_race_df(current_race_df)
 st.session_state[race_state_key] = normalized_race_df
