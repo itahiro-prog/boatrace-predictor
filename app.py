@@ -594,5 +594,13 @@ st.download_button(
 
 st.download_button(
     label=f"⬇️ {selected_venue} 過去データCSVをダウンロード",
-    data=)
+    data=df_to_csv_bytes(past_df),
+    file_name=f"{selected_venue}_past.csv",
+    mime="text/csv",
+    use_container_width=True,
+)
 
+
+# --- 現在の過去データ一覧 ---
+with st.expander(f"📁 {selected_venue} の現在の過去データ（`{past_path}`）を表示", expanded=False):
+    st.dataframe(past_df, use_container_width=True, hide_index=True)
