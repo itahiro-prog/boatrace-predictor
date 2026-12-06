@@ -565,7 +565,7 @@ def compute_probabilities(
 
 def compute_trifecta_main_and_upset(
     prob_df: pd.DataFrame,
-    top_n: int = 8,
+    top_n: int = 5,
     upset_max_prob: float = 2.0,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     boats = [f"{i}号艇" for i in range(1, 7)]
@@ -1135,9 +1135,7 @@ prob_df = compute_probabilities(
 st.subheader(f"📊 {selected_venue} {next_race_no}R目安 入賞確率")
 render_mobile_prob_table(prob_df)
 
-top_n_tri = st.selectbox(
-    "3連単の表示点数",
-    top_n_tri = 5
+top_n_tri = 5
 main_tri_df, upset_tri_df = compute_trifecta_main_and_upset(
     prob_df=prob_df,
     top_n=top_n_tri,
