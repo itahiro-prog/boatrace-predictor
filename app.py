@@ -441,8 +441,8 @@ with st.expander("本日の1R〜12R 自動集計プレビューを見る", expan
     st.dataframe(tally_df, use_container_width=True, hide_index=True)
 
 
-# --- アクションボタン（日付付きCSV保存・過去データへ足し算・クリア） ---
-act_col1, act_col2, act_col3 = st.columns(3)
+# --- アクションボタン（日付付きCSV保存・クリア） ---
+act_col1, act_col2 = st.columns(2)
 
 with act_col1:
     if st.button("💾 日付付きCSV保存", use_container_width=True):
@@ -450,54 +450,63 @@ with act_col1:
         st.success(f"保存しました: `{saved_file}`")
 
 with act_col2:
-    if st.button("➕ 過去データに足し算", type="primary", use_container_width=True):
-        if dup_races:
-            st.error(
-                f"重複艇番があるため加算を中止しました: {', '.join(dup_races)}"
-            )
-        else:
-            updated_past = past_df.copy()
-            for col in ["1着回数", "2着回数", "3着回数", "出走回数"]:
-                updated_past[col] = (
-                    pd.to_numeric(updated_past[col], errors="coerce").fillna(0).astype(int)
-                    + pd.to_numeric(tally_df[col], errors="coerce").fillna(0).astype(int)
-                )
-            st.session_state[past_state_key] = updated_past
-            save_past_df(updated_past, past_path)
-            st.success(f"{selected_venue} の過去データ（`{past_path}`）に集計を加算しました。")
-            st.rerun()
-
-with act_col3:
     if st.button("🔄 1R〜12R入力をクリア", use_container_width=True):
         st.session_state[race_state_key] = default_race_df()
         st.rerun()
 
 
-# --- 誤タップ防止：過去データを上書きする操作（初期状態は折りたたみ） ---
-with st.expander("⚠️ 上書き操作を開く（誤操作防止のため通常は閉じています）", expanded=False):
+# --- 誤タップ防止：過去データの「足し算」「上書き」（初期状態は折りたたみ） ---
+with st.expander("⚠️ 過去データ更新を開く（足し算・上書き／誤操作防止のため通常は閉じています）", expanded=False):
     st.caption(
-        f"既存の `{past_path}` を消して、今回の1R〜12R集計だけで上書きします。"
+        f"対象ファイル: `{past_path}`（1着・2着・3着に重複艇番がある場合は実行されません）"
     )
-    confirm_overwrite = st.checkbox(
-        f"{selected_venue} の過去データを上書きすることに同意する",
+    confirm_past_action = st.checkbox(
+        f"{selected_venue} の過去データを更新することに同意する",
         value=False,
-        key=f"confirm_overwrite_{selected_venue}",
+        key=f"confirm_past_action_{selected_venue}",
     )
-    if st.button(
-        "📝 過去データを上書き",
-        use_container_width=True,
-        disabled=not confirm_overwrite,
-    ):
-        if dup_races:
-            st.error(
-                f"重複艇番があるため上書きを中止しました: {', '.join(dup_races)}"
-            )
-        else:
-            overwritten_past = normalize_past_df(tally_df)
-            st.session_state[past_state_key] = overwritten_past
-            save_past_df(overwritten_past, past_path)
-            st.success(f"{selected_venue} の過去データ（`{past_path}`）を今回の集計で上書きしました。")
-            st.rerun()
+
+    upd_col1, upd_col2 = st.columns(2)
+
+    with upd_col1:
+        if st.button(
+            "➕ 過去データに足し算",
+            type="primary",
+            use_container_width=True,
+            disabled=not confirm_past_action,
+        ):
+            if dup_races:
+                st.error(
+                    f"重複艇番があるため加算を中止しました: {', '.join(dup_races)}"
+                )
+            else:
+                updated_past = past_df.copy()
+                for col in ["1着回数", "2着回数", "3着回数", "出走回数"]:
+                    updated_past[col] = (
+                        pd.to_numeric(updated_past[col], errors="coerce").fillna(0).astype(int)
+                        + pd.to_numeric(tally_df[col], errors="coerce").fillna(0).astype(int)
+                    )
+                st.session_state[past_state_key] = updated_past
+                save_past_df(updated_past, past_path)
+                st.success(f"{selected_venue} の過去データ（`{past_path}`）に集計を加算しました。")
+                st.rerun()
+
+    with upd_col2:
+        if st.button(
+            "📝 過去データを上書き",
+            use_container_width=True,
+            disabled=not confirm_past_action,
+        ):
+            if dup_races:
+                st.error(
+                    f"重複艇番があるため上書きを中止しました: {', '.join(dup_races)}"
+                )
+            else:
+                overwritten_past = normalize_past_df(tally_df)
+                st.session_state[past_state_key] = overwritten_past
+                save_past_df(overwritten_past, past_path)
+                st.success(f"{selected_venue} の過去データ（`{past_path}`）を今回の集計で上書きしました。")
+                st.rerun()
             
 st.divider()
 
