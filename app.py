@@ -355,7 +355,20 @@ prob_df = compute_probabilities(past_df, prior_weight=prior_weight)
 
 prob_col1, prob_col2 = st.columns([1.2, 1.8])
 with prob_col1:
-    st.dataframe(prob_df, use_container_width=True, hide_index=True)
+    st.dataframe(
+        prob_df,
+        use_container_width=True,
+        hide_index=True,
+        column_order=[
+            "艇番",
+            "出走回数",
+            "1着確率(%)",
+            "2着確率(%)",
+            "3着確率(%)",
+            "3連対目安(%)",
+        ],
+    )
+    
 with prob_col2:
     chart_df = prob_df.set_index("艇番")[["1着確率(%)", "2着確率(%)", "3着確率(%)"]]
     st.bar_chart(chart_df, height=260)
