@@ -817,7 +817,6 @@ target_race_no = st.selectbox(
 target_race_label = f"{target_race_no}R"
 race_row = lineup_df[lineup_df["レース"] == target_race_label].iloc[0]
 
-# 各レース・各艇の「確定済み選手名」を保持する専用キー（ウィジェットkeyとは分離）
 for r_num in range(1, 13):
     r_lbl = f"{r_num}R"
     r_row = lineup_df[lineup_df["レース"] == r_lbl].iloc[0]
@@ -951,7 +950,6 @@ with st.expander("📋 1R〜12R 出走選手の一括編集・CSV読込", expand
         save_riders_df(parsed_riders, riders_path)
         st.success(f"選手戦績CSV（{len(parsed_riders)}名）を読み込み、保存しました。")
         st.rerun()
-
 
 st.divider()
 
