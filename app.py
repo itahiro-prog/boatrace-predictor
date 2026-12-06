@@ -966,7 +966,7 @@ input_mode = st.radio(
     "着順入力方法",
     options=["選択式（0〜6）", "直接入力（例: 123 / 1-2-3）"],
     horizontal=False,
-    key=f"race_input_mode_{selected_venue}_{selected_date.isoformat()}",
+    key="race_input_mode_fixed",
 )
 
 current_race_df = normalize_race_df(st.session_state[race_state_key]).copy()
