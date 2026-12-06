@@ -394,6 +394,99 @@ def compute_probabilities(
     return pd.DataFrame(rows)
 
 
+def compute_exacta_and_trifecta_candidates(
+    prob_df: pd.DataFrame,
+    top_n: int = 10,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    prob_df（艇番, 1着確率(%), 2着確率(%), 3着確率(%)）から
+    2連単（1着-2着）と3連単（1着-2着-3着）の期待度上位候補を算出する。
+    """
+    boats = [f"{i}号艇" for i in range(1, 7)]
+    p1_map: dict[str, float] = {}
+    p2_map: dict[str, float] = {}
+    p3_map: dict[str, float] = {}
+
+    for _, row in prob_df.iterrows():
+        b = str(row["艇番"]).strip()
+        p1_map[b] = max(0.0, float(row["1着確率(%)"]) / 100.0)
+        p2_map[b] = max(0.0, float(row["2着確率(%)"]) / 100.0)
+        p3_map[b] = max(0.0, float(row["3着確率(%)"]) / 100.0)
+
+    # --- 2連単（異なる2艇の順列: 30通り） ---
+    exacta_rows = []
+    raw_ex_scores = []
+    for i, b1 in enumerate(boats):
+        rem2 = sum(p2_map[boats[k]] for k in range(6) if k != i)
+        for j, b2 in enumerate(boats):
+            if i == j:
+                continue
+            p2_cond = (p2_map[b2] / rem2) if rem2 > 0 else (1.0 / 5.0)
+            raw_score = p1_map[b1] * p2_cond
+            raw_ex_scores.append(raw_score)
+            exacta_rows.append(
+                {
+                    "買い目": f"{i + 1}-{j + 1}",
+                    "構成": f"{i + 1}号艇→{j + 1}号艇",
+                    "_raw": raw_score,
+                }
+            )
+
+    ex_sum = sum(raw_ex_scores)
+    for r in exacta_rows:
+        prob_pct = (r["_raw"] / ex_sum * 100.0) if ex_sum > 0 else 0.0
+        r["推定確率(%)"] = round(prob_pct, 1)
+
+    exacta_df = (
+        pd.DataFrame(exacta_rows)
+        .sort_values(by="_raw", ascending=False)
+        .head(top_n)
+        .drop(columns=["_raw"])
+        .reset_index(drop=True)
+    )
+    exacta_df.insert(0, "順位", range(1, len(exacta_df) + 1))
+
+    # --- 3連単（異なる3艇の順列: 120通り） ---
+    trifecta_rows = []
+    raw_tri_scores = []
+    for i, b1 in enumerate(boats):
+        rem2 = sum(p2_map[boats[k]] for k in range(6) if k != i)
+        for j, b2 in enumerate(boats):
+            if i == j:
+                continue
+            p2_cond = (p2_map[b2] / rem2) if rem2 > 0 else (1.0 / 5.0)
+            rem3 = sum(p3_map[boats[k]] for k in range(6) if k not in (i, j))
+            for m, b3 in enumerate(boats):
+                if m in (i, j):
+                    continue
+                p3_cond = (p3_map[b3] / rem3) if rem3 > 0 else (1.0 / 4.0)
+                raw_score = p1_map[b1] * p2_cond * p3_cond
+                raw_tri_scores.append(raw_score)
+                trifecta_rows.append(
+                    {
+                        "買い目": f"{i + 1}-{j + 1}-{m + 1}",
+                        "構成": f"{i + 1}→{j + 1}→{m + 1}",
+                        "_raw": raw_score,
+                    }
+                )
+
+    tri_sum = sum(raw_tri_scores)
+    for r in trifecta_rows:
+        prob_pct = (r["_raw"] / tri_sum * 100.0) if tri_sum > 0 else 0.0
+        r["推定確率(%)"] = round(prob_pct, 1)
+
+    trifecta_df = (
+        pd.DataFrame(trifecta_rows)
+        .sort_values(by="_raw", ascending=False)
+        .head(top_n)
+        .drop(columns=["_raw"])
+        .reset_index(drop=True)
+    )
+    trifecta_df.insert(0, "順位", range(1, len(trifecta_df) + 1))
+
+    return exacta_df, trifecta_df
+
+
 def render_mobile_prob_table(df: pd.DataFrame) -> None:
     """iPhone縦画面でも横スクロールしにくいコンパクトな入賞確率表を描画する"""
     html_rows = []
@@ -421,6 +514,37 @@ def render_mobile_prob_table(df: pd.DataFrame) -> None:
             <th style="width:18%; padding:6px 2px; text-align:right;">2着</th>
             <th style="width:18%; padding:6px 2px; text-align:right;">3着</th>
             <th style="width:20%; padding:6px 2px; text-align:right;">3連対</th>
+          </tr>
+        </thead>
+        <tbody>
+          {"".join(html_rows)}
+        </tbody>
+      </table>
+    </div>
+    """
+    st.markdown(table_html, unsafe_allow_html=True)
+
+
+def render_combo_table(df: pd.DataFrame, combo_label: str) -> None:
+    """iPhone縦画面でも横スクロールしにくい買い目候補表を描画する"""
+    html_rows = []
+    for _, r in df.iterrows():
+        html_rows.append(
+            f"<tr>"
+            f"<td style='padding:6px 4px; text-align:center;'>{int(r['順位'])}</td>"
+            f"<td style='padding:6px 4px; font-weight:700;'>{r['買い目']}</td>"
+            f"<td style='padding:6px 4px; text-align:right; font-weight:600;'>{r['推定確率(%)']:.1f}%</td>"
+            f"</tr>"
+        )
+
+    table_html = f"""
+    <div style="width:100%; margin-bottom:0.6rem;">
+      <table style="width:100%; border-collapse:collapse; font-size:14px; table-layout:fixed;">
+        <thead>
+          <tr style="border-bottom:2px solid #ccc; text-align:left;">
+            <th style="width:18%; padding:6px 4px; text-align:center;">順</th>
+            <th style="width:42%; padding:6px 4px;">{combo_label}</th>
+            <th style="width:40%; padding:6px 4px; text-align:right;">推定確率</th>
           </tr>
         </thead>
         <tbody>
@@ -512,275 +636,4 @@ current_race_for_prob = normalize_race_df(st.session_state[race_state_key])
 current_tally_for_prob = tally_race_df(current_race_for_prob)
 
 
-# --- 予想確率の表示（iPhone縦画面でも見やすい表＋グラフ） ---
-st.subheader(f"📊 {selected_venue} 入賞確率予想")
-if recent_weight > 0.0:
-    st.caption(f"過去データ ＋ 本日1R〜12R（重み {recent_weight:.1f}倍）を反映中")
-else:
-    st.caption("過去データのみで算出中（本日重み 0.0）")
-
-prob_df = compute_probabilities(
-    past_df,
-    recent_tally_df=current_tally_for_prob,
-    prior_weight=prior_weight,
-    recent_weight=recent_weight,
-)
-
-render_mobile_prob_table(prob_df)
-
-chart_df = prob_df.set_index("艇番")[["1着確率(%)", "2着確率(%)", "3着確率(%)"]]
-st.bar_chart(chart_df, height=250)
-
-
-st.divider()
-
-
-# --- CSVアップロードエリア ---
-st.subheader("📤 CSVアップロード")
-
-uploaded_race_csv = st.file_uploader(
-    "1R〜12R結果CSVをアップロード（レース,1着,2着,3着）",
-    type=["csv"],
-    key=f"upload_race_{selected_venue}_{selected_date.isoformat()}",
-)
-if uploaded_race_csv is not None:
-    parsed_race = normalize_race_df(read_csv_auto_encoding(uploaded_race_csv))
-    st.session_state[race_state_key] = parsed_race
-    st.session_state[applied_races_key] = set()
-    applied_races = st.session_state[applied_races_key]
-    st.success("1R〜12R結果CSVを読み込みました（加算済み履歴をリセットしました）。")
-
-uploaded_past_csv = st.file_uploader(
-    f"{selected_venue} 過去データCSVをアップロード（艇番,1着回数,2着回数,3着回数,出走回数）",
-    type=["csv"],
-    key=f"upload_past_{selected_venue}",
-)
-if uploaded_past_csv is not None:
-    parsed_past = normalize_past_df(read_csv_auto_encoding(uploaded_past_csv))
-    st.session_state[past_state_key] = parsed_past
-    save_past_df(parsed_past, past_path)
-    past_df = parsed_past
-    st.success(f"{selected_venue} の過去データCSVを読み込み、保存しました。")
-
-
-st.divider()
-
-
-# --- 1R〜12R 入力（選択式・直接入力 切り替え対応） ---
-st.subheader(f"📝 {selected_venue}（{selected_date.isoformat()}）1R〜12R 結果入力")
-
-if applied_races:
-    applied_label = ", ".join(f"{r}R" for r in sorted(applied_races))
-    st.caption(f"過去データへ加算済みレース: {applied_label}（次回「足し算」時は未反映レースのみ加算）")
-
-input_mode = st.radio(
-    "入力方法を選択",
-    options=["選択式（0〜6）", "直接入力（例: 123 / 1-2-3）"],
-    horizontal=False,
-    key=f"race_input_mode_{selected_venue}_{selected_date.isoformat()}",
-)
-
-current_race_df = normalize_race_df(st.session_state[race_state_key]).copy()
-choices = [0, 1, 2, 3, 4, 5, 6]
-parse_errors: list[str] = []
-
-if input_mode == "選択式（0〜6）":
-    st.caption("1着・2着・3着を 0〜6 から選択してください（0 は未入力・対象外）。")
-    for idx in range(12):
-        race_label = f"{idx + 1}R"
-        r_col1, r_col2, r_col3, r_col4 = st.columns([0.75, 1.0, 1.0, 1.0])
-
-        with r_col1:
-            st.markdown(f"**{race_label}**")
-
-        with r_col2:
-            v1 = st.selectbox(
-                f"{race_label} 1着",
-                options=choices,
-                index=choices.index(int(current_race_df.loc[idx, "1着"])),
-                key=f"sel_{selected_venue}_{selected_date.isoformat()}_{idx}_1st",
-                label_visibility="collapsed",
-            )
-
-        with r_col3:
-            v2 = st.selectbox(
-                f"{race_label} 2着",
-                options=choices,
-                index=choices.index(int(current_race_df.loc[idx, "2着"])),
-                key=f"sel_{selected_venue}_{selected_date.isoformat()}_{idx}_2nd",
-                label_visibility="collapsed",
-            )
-
-        with r_col4:
-            v3 = st.selectbox(
-                f"{race_label} 3着",
-                options=choices,
-                index=choices.index(int(current_race_df.loc[idx, "3着"])),
-                key=f"sel_{selected_venue}_{selected_date.isoformat()}_{idx}_3rd",
-                label_visibility="collapsed",
-            )
-
-        current_race_df.loc[idx, "1着"] = v1
-        current_race_df.loc[idx, "2着"] = v2
-        current_race_df.loc[idx, "3着"] = v3
-
-else:
-    st.caption(
-        "各レースに `123` や `1-2-3`、`1,2,3` のように入力してください（空欄や `0` は未入力）。"
-    )
-    for idx in range(12):
-        race_label = f"{idx + 1}R"
-        b1 = int(current_race_df.loc[idx, "1着"])
-        b2 = int(current_race_df.loc[idx, "2着"])
-        b3 = int(current_race_df.loc[idx, "3着"])
-        default_str = "" if (b1 == 0 and b2 == 0 and b3 == 0) else f"{b1}-{b2}-{b3}"
-
-        d_col1, d_col2 = st.columns([0.7, 2.3])
-        with d_col1:
-            st.markdown(f"**{race_label}**")
-        with d_col2:
-            typed = st.text_input(
-                f"{race_label} 着順入力",
-                value=default_str,
-                placeholder="例: 123 または 1-2-3",
-                key=f"dir_{selected_venue}_{selected_date.isoformat()}_{idx}",
-                label_visibility="collapsed",
-            )
-
-        parsed = parse_direct_top3(typed)
-        if parsed is None:
-            parse_errors.append(race_label)
-        else:
-            current_race_df.loc[idx, "1着"] = parsed[0]
-            current_race_df.loc[idx, "2着"] = parsed[1]
-            current_race_df.loc[idx, "3着"] = parsed[2]
-
-normalized_race_df = normalize_race_df(current_race_df)
-st.session_state[race_state_key] = normalized_race_df
-
-if parse_errors:
-    st.warning(
-        f"⚠️ 入力形式を確認してください（1〜6の3桁または区切り入力、空欄/0は未入力）: {', '.join(parse_errors)}"
-    )
-
-dup_races = find_duplicate_races(normalized_race_df)
-if dup_races:
-    st.warning(
-        f"⚠️ 同一レース内で1着・2着・3着の艇番が重複しています: {', '.join(dup_races)}"
-    )
-
-tally_df = tally_race_df(normalized_race_df)
-with st.expander("本日の1R〜12R 自動集計プレビューを見る", expanded=False):
-    st.dataframe(tally_df, use_container_width=True, hide_index=True)
-
-
-# --- 通常アクションボタン（縦並び・大きめ） ---
-if st.button("💾 日付付きCSV保存", use_container_width=True):
-    saved_file = save_race_df(normalized_race_df, selected_venue, selected_date)
-    st.success(f"保存しました: `{saved_file}`")
-
-if st.button("🔄 1R〜12R入力をクリア", use_container_width=True):
-    st.session_state[race_state_key] = default_race_df()
-    st.session_state[applied_races_key] = set()
-    st.rerun()
-
-
-# --- 誤タップ防止：過去データの「足し算」「上書き」（初期状態は折りたたみ・縦並び） ---
-with st.expander("⚠️ 過去データ更新を開く（足し算・上書き）", expanded=False):
-    applied_text = (
-        ", ".join(f"{r}R" for r in sorted(applied_races))
-        if applied_races
-        else "なし"
-    )
-    st.caption(
-        f"対象ファイル: `{past_path}` ／ 加算済みレース: {applied_text}"
-    )
-    confirm_past_action = st.checkbox(
-        f"{selected_venue} の過去データを更新することに同意する",
-        value=False,
-        key=f"confirm_past_action_{selected_venue}",
-    )
-
-    if st.button(
-        "➕ 過去データに足し算（未反映レースのみ）",
-        type="primary",
-        use_container_width=True,
-        disabled=not confirm_past_action,
-    ):
-        if dup_races:
-            st.error(
-                f"重複艇番があるため加算を中止しました: {', '.join(dup_races)}"
-            )
-        else:
-            unapplied_tally, newly_added = tally_unapplied_races(
-                normalized_race_df, applied_races
-            )
-            if not newly_added:
-                st.info("新しく過去データに足し算できる未反映レースがありません。")
-            else:
-                updated_past = past_df.copy()
-                for col in ["1着回数", "2着回数", "3着回数", "出走回数"]:
-                    updated_past[col] = (
-                        pd.to_numeric(updated_past[col], errors="coerce").fillna(0).astype(int)
-                        + pd.to_numeric(unapplied_tally[col], errors="coerce").fillna(0).astype(int)
-                    )
-                st.session_state[past_state_key] = updated_past
-                save_past_df(updated_past, past_path)
-                applied_races.update(newly_added)
-                st.session_state[applied_races_key] = applied_races
-
-                added_str = ", ".join(f"{r}R" for r in newly_added)
-                st.success(
-                    f"{selected_venue} の過去データ（`{past_path}`）に **{added_str}** を加算しました。"
-                )
-                st.rerun()
-
-    if st.button(
-        "📝 過去データを上書き",
-        use_container_width=True,
-        disabled=not confirm_past_action,
-    ):
-        if dup_races:
-            st.error(
-                f"重複艇番があるため上書きを中止しました: {', '.join(dup_races)}"
-            )
-        else:
-            overwritten_past = normalize_past_df(tally_df)
-            st.session_state[past_state_key] = overwritten_past
-            save_past_df(overwritten_past, past_path)
-            has_res_races = {
-                idx + 1
-                for idx, row in normalized_race_df.iterrows()
-                if any(1 <= int(row[c]) <= 6 for c in ("1着", "2着", "3着"))
-            }
-            st.session_state[applied_races_key] = has_res_races
-            st.success(f"{selected_venue} の過去データ（`{past_path}`）を今回の集計で上書きしました。")
-            st.rerun()
-
-
-st.divider()
-
-
-# --- CSVダウンロードエリア（縦並び・大きめ） ---
-st.subheader("📥 CSVダウンロード")
-
-st.download_button(
-    label="⬇️ 1R〜12R結果CSVをダウンロード",
-    data=df_to_csv_bytes(normalized_race_df),
-    file_name=f"{selected_venue}_{selected_date.isoformat()}.csv",
-    mime="text/csv",
-    use_container_width=True,
-)
-
-st.download_button(
-    label=f"⬇️ {selected_venue} 過去データCSVをダウンロード",
-    data=df_to_csv_bytes(past_df),
-    file_name=f"{selected_venue}_past.csv",
-    mime="text/csv",
-    use_container_width=True,
-)
-
-
-# --- 現在の過去データ一覧 ---
-with st.expander(f"📁 {selected_venue} の現在の過去データ（`{past_path}`）を表示", expanded=False):
-    st.dataframe(past_df, use_container_width=True, hide_index=True)
+# --- 予想確率の表示（
