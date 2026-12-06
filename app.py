@@ -1,6 +1,7 @@
 from datetime import date
 from io import BytesIO, StringIO
 from pathlib import Path
+import re
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -11,7 +12,7 @@ st.set_page_config(
     layout="wide",
 )
 
-# --- iPhone向け：ボタン・セレクトボックス・行間を大きくしてタップしやすくするCSS ---
+# --- iPhone向け：ボタン・セレクトボックス・直接入力欄・行間を大きくするCSS ---
 st.markdown(
     """
     <style>
@@ -35,6 +36,13 @@ st.markdown(
     /* セレクトボックス内の表示テキスト調整 */
     div[data-baseweb="select"] span {
         font-size: 1.05rem;
+    }
+
+    /* 直接入力テキストボックスの高さ・文字サイズ拡大 */
+    div[data-testid="stTextInput"] input {
+        min-height: 2.9rem;
+        font-size: 1.05rem;
+        font-weight: 600;
     }
 
     /* 行同士の間隔を少し広げて誤タップを軽減 */
@@ -227,6 +235,38 @@ def df_to_csv_bytes(df: pd.DataFrame) -> bytes:
     return buf.getvalue()
 
 
+def parse_direct_top3(raw_text: str) -> tuple[int, int, int] | None:
+    """
+    直接入力文字列（例: '123', '1-2-3', '1,2,3', '1 2 3', '0'）を (1着, 2着, 3着) に変換する。
+    不正な桁数や 7 以上の数字が含まれる場合は None を返す。
+    """
+    s = str(raw_text).strip()
+    if s == "" or s == "0":
+        return (0, 0, 0)
+
+    # 全角数字・区切り文字を半角・空白に正規化
+    trans = str.maketrans("０１２３４５６－−ー、，／/", "0123456   ,,//")
+    s = s.translate(trans)
+
+    tokens = re.findall(r"[0-6]", s)
+    # 区切り文字がない連続数字（例: "123"）の場合
+    if not re.search(r"[\s,\-/]", s) and re.fullmatch(r"[0-6]+", s):
+        if len(s) > 3:
+            return None
+        digits = [int(ch) for ch in s]
+        while len(digits) < 3:
+            digits.append(0)
+        return (digits[0], digits[1], digits[2])
+
+    if len(tokens) == 0 or len(tokens) > 3:
+        return None
+
+    digits = [int(t) for t in tokens]
+    while len(digits) < 3:
+        digits.append(0)
+    return (digits[0], digits[1], digits[2])
+
+
 def find_duplicate_races(race_df: pd.DataFrame) -> list[str]:
     """1着・2着・3着内で重複する艇番（1〜6）があるレース名を返す"""
     dups = []
@@ -357,7 +397,7 @@ with st.sidebar:
     st.markdown(
         """
         1. **開催場と日付を選択**：画面一番上で開催場（12場）を選び、対象日を指定します。
-        2. **1R〜12Rを入力（またはCSV読込）**：着順（`1`〜`6`、`0`は未入力）を選択するか、1R〜12R結果CSVをアップロードします。
+        2. **1R〜12Rを入力（またはCSV読込）**：選択式（`0〜6`）または直接入力（`123` / `1-2-3`）で入力するか、1R〜12R結果CSVをアップロードします。
         3. **過去データへ反映**：下の「⚠️ 過去データ更新を開く」から、同意チェック後に**足し算**または**上書き**を実行します。
         4. **CSV保存・ダウンロード**：日付付きCSV保存やブラウザダウンロードを行います。
         """
@@ -459,53 +499,98 @@ if uploaded_past_csv is not None:
 st.divider()
 
 
-# --- 1R〜12R 入力（iPhoneで押しやすいセレクトボックス版） ---
+# --- 1R〜12R 入力（選択式・直接入力 切り替え対応） ---
 st.subheader(f"📝 {selected_venue}（{selected_date.isoformat()}）1R〜12R 結果入力")
-st.caption("1着・2着・3着を 0〜6 から選択してください（0 は未入力・対象外）。")
+
+input_mode = st.radio(
+    "入力方法を選択",
+    options=["選択式（0〜6）", "直接入力（例: 123 / 1-2-3）"],
+    horizontal=False,
+    key=f"race_input_mode_{selected_venue}_{selected_date.isoformat()}",
+)
 
 current_race_df = normalize_race_df(st.session_state[race_state_key]).copy()
 choices = [0, 1, 2, 3, 4, 5, 6]
+parse_errors: list[str] = []
 
-for idx in range(12):
-    race_label = f"{idx + 1}R"
-    r_col1, r_col2, r_col3, r_col4 = st.columns([0.75, 1.0, 1.0, 1.0])
+if input_mode == "選択式（0〜6）":
+    st.caption("1着・2着・3着を 0〜6 から選択してください（0 は未入力・対象外）。")
+    for idx in range(12):
+        race_label = f"{idx + 1}R"
+        r_col1, r_col2, r_col3, r_col4 = st.columns([0.75, 1.0, 1.0, 1.0])
 
-    with r_col1:
-        st.markdown(f"**{race_label}**")
+        with r_col1:
+            st.markdown(f"**{race_label}**")
 
-    with r_col2:
-        v1 = st.selectbox(
-            f"{race_label} 1着",
-            options=choices,
-            index=choices.index(int(current_race_df.loc[idx, "1着"])),
-            key=f"sel_{selected_venue}_{selected_date.isoformat()}_{idx}_1st",
-            label_visibility="collapsed",
-        )
+        with r_col2:
+            v1 = st.selectbox(
+                f"{race_label} 1着",
+                options=choices,
+                index=choices.index(int(current_race_df.loc[idx, "1着"])),
+                key=f"sel_{selected_venue}_{selected_date.isoformat()}_{idx}_1st",
+                label_visibility="collapsed",
+            )
 
-    with r_col3:
-        v2 = st.selectbox(
-            f"{race_label} 2着",
-            options=choices,
-            index=choices.index(int(current_race_df.loc[idx, "2着"])),
-            key=f"sel_{selected_venue}_{selected_date.isoformat()}_{idx}_2nd",
-            label_visibility="collapsed",
-        )
+        with r_col3:
+            v2 = st.selectbox(
+                f"{race_label} 2着",
+                options=choices,
+                index=choices.index(int(current_race_df.loc[idx, "2着"])),
+                key=f"sel_{selected_venue}_{selected_date.isoformat()}_{idx}_2nd",
+                label_visibility="collapsed",
+            )
 
-    with r_col4:
-        v3 = st.selectbox(
-            f"{race_label} 3着",
-            options=choices,
-            index=choices.index(int(current_race_df.loc[idx, "3着"])),
-            key=f"sel_{selected_venue}_{selected_date.isoformat()}_{idx}_3rd",
-            label_visibility="collapsed",
-        )
+        with r_col4:
+            v3 = st.selectbox(
+                f"{race_label} 3着",
+                options=choices,
+                index=choices.index(int(current_race_df.loc[idx, "3着"])),
+                key=f"sel_{selected_venue}_{selected_date.isoformat()}_{idx}_3rd",
+                label_visibility="collapsed",
+            )
 
-    current_race_df.loc[idx, "1着"] = v1
-    current_race_df.loc[idx, "2着"] = v2
-    current_race_df.loc[idx, "3着"] = v3
+        current_race_df.loc[idx, "1着"] = v1
+        current_race_df.loc[idx, "2着"] = v2
+        current_race_df.loc[idx, "3着"] = v3
+
+else:
+    st.caption(
+        "各レースに `123` や `1-2-3`、`1,2,3` のように入力してください（空欄や `0` は未入力）。"
+    )
+    for idx in range(12):
+        race_label = f"{idx + 1}R"
+        b1 = int(current_race_df.loc[idx, "1着"])
+        b2 = int(current_race_df.loc[idx, "2着"])
+        b3 = int(current_race_df.loc[idx, "3着"])
+        default_str = "" if (b1 == 0 and b2 == 0 and b3 == 0) else f"{b1}-{b2}-{b3}"
+
+        d_col1, d_col2 = st.columns([0.7, 2.3])
+        with d_col1:
+            st.markdown(f"**{race_label}**")
+        with d_col2:
+            typed = st.text_input(
+                f"{race_label} 着順入力",
+                value=default_str,
+                placeholder="例: 123 または 1-2-3",
+                key=f"dir_{selected_venue}_{selected_date.isoformat()}_{idx}",
+                label_visibility="collapsed",
+            )
+
+        parsed = parse_direct_top3(typed)
+        if parsed is None:
+            parse_errors.append(race_label)
+        else:
+            current_race_df.loc[idx, "1着"] = parsed[0]
+            current_race_df.loc[idx, "2着"] = parsed[1]
+            current_race_df.loc[idx, "3着"] = parsed[2]
 
 normalized_race_df = normalize_race_df(current_race_df)
 st.session_state[race_state_key] = normalized_race_df
+
+if parse_errors:
+    st.warning(
+        f"⚠️ 入力形式を確認してください（1〜6の3桁または区切り入力、空欄/0は未入力）: {', '.join(parse_errors)}"
+    )
 
 dup_races = find_duplicate_races(normalized_race_df)
 if dup_races:
