@@ -966,7 +966,7 @@ input_mode = st.radio(
     "着順入力方法",
     options=["選択式（0〜6）", "直接入力（例: 123 / 1-2-3）"],
     horizontal=False,
-    key="race_input_mode_fixed",
+    key="race_input_mode_v2",
 )
 
 current_race_df = normalize_race_df(st.session_state[race_state_key]).copy()
@@ -984,7 +984,7 @@ if input_mode == "選択式（0〜6）":
                 f"{race_label} 1着",
                 options=choices,
                 index=choices.index(int(current_race_df.loc[idx, "1着"])),
-                key=f"sel_{selected_venue}_{selected_date.isoformat()}_{idx}_1st",
+                key=f"sel_v2_{selected_venue}_{selected_date.isoformat()}_{idx}_1st",
                 label_visibility="collapsed",
             )
         with r_col3:
@@ -992,7 +992,7 @@ if input_mode == "選択式（0〜6）":
                 f"{race_label} 2着",
                 options=choices,
                 index=choices.index(int(current_race_df.loc[idx, "2着"])),
-                key=f"sel_{selected_venue}_{selected_date.isoformat()}_{idx}_2nd",
+                key=f"sel_v2_{selected_venue}_{selected_date.isoformat()}_{idx}_2nd",
                 label_visibility="collapsed",
             )
         with r_col4:
@@ -1000,7 +1000,7 @@ if input_mode == "選択式（0〜6）":
                 f"{race_label} 3着",
                 options=choices,
                 index=choices.index(int(current_race_df.loc[idx, "3着"])),
-                key=f"sel_{selected_venue}_{selected_date.isoformat()}_{idx}_3rd",
+                key=f"sel_v2_{selected_venue}_{selected_date.isoformat()}_{idx}_3rd",
                 label_visibility="collapsed",
             )
         current_race_df.loc[idx, ["1着", "2着", "3着"]] = [v1, v2, v3]
@@ -1021,7 +1021,7 @@ else:
                 f"{race_label} 着順入力",
                 value=default_str,
                 placeholder="例: 123 または 1-2-3",
-                key=f"dir_{selected_venue}_{selected_date.isoformat()}_{idx}",
+                key=f"dir_v2_{selected_venue}_{selected_date.isoformat()}_{idx}",
                 label_visibility="collapsed",
             )
         parsed = parse_direct_top3(typed)
