@@ -1137,18 +1137,15 @@ render_mobile_prob_table(prob_df)
 
 top_n_tri = st.selectbox(
     "3連単の表示点数",
-    options=[5, 8, 12],
-    index=1,
-    key=f"top_n_tri_{selected_venue}_{selected_date.isoformat()}",
-)
+    top_n_tri = 5
 main_tri_df, upset_tri_df = compute_trifecta_main_and_upset(
     prob_df=prob_df,
     top_n=top_n_tri,
     upset_max_prob=upset_max_prob,
 )
 
-st.subheader(f"🎯 {selected_venue} 3連単 本命・上位候補（上位{top_n_tri}点）")
-render_trifecta_table(main_tri_df.head(top_n_tri), score_col="推定確率(%)")
+st.subheader(f"🎯 {selected_venue} 3連単 本命・上位候補（上位5点）")
+render_trifecta_table(main_tri_df.head(5), score_col="推定確率(%)")
 
-st.subheader(f"💥 {selected_venue} 3連単 大穴候補（上位{top_n_tri}点）")
-render_trifecta_table(upset_tri_df.head(top_n_tri), score_col="大穴スコア")
+st.subheader(f"💥 {selected_venue} 3連単 大穴候補（上位5点）")
+render_trifecta_table(upset_tri_df.head(5), score_col="大穴スコア")
