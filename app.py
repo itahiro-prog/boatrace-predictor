@@ -341,7 +341,22 @@ def summarize_venue_feature(past_df: pd.DataFrame) -> dict[str, str]:
     }
 
 
-def build_venue_chart_df(past_df: pd.DataFrame) -> pd.DataFrame:
+def build_venue_counts_chart_df(past_df: pd.DataFrame) -> pd.DataFrame:
+    norm = normalize_past_df(past_df)
+    rows = []
+    for _, r in norm.iterrows():
+        rows.append(
+            {
+                "艇番": str(r["艇番"]),
+                "1着回数": int(r["1着回数"]),
+                "2着回数": int(r["2着回数"]),
+                "3着回数": int(r["3着回数"]),
+            }
+        )
+    return pd.DataFrame(rows).set_index("艇番")
+
+
+def build_venue_top3_rate_chart_df(past_df: pd.DataFrame) -> pd.DataFrame:
     norm = normalize_past_df(past_df)
     rows = []
     for _, r in norm.iterrows():
@@ -353,9 +368,6 @@ def build_venue_chart_df(past_df: pd.DataFrame) -> pd.DataFrame:
         rows.append(
             {
                 "艇番": str(r["艇番"]),
-                "1着回数": w1,
-                "2着回数": w2,
-                "3着回数": w3,
                 "3連率(%)": top3_rate,
             }
         )
@@ -794,13 +806,18 @@ st.info(
     f"4〜6号艇1着比率: **{venue_feat['4〜6号艇1着比率']}**"
 )
 
-st.subheader(f"📈 {selected_venue} の艇番別成績（1〜3着回数・3連率）")
 if int(past_df["出走回数"].sum()) <= 0:
     st.caption(
         "※ まだ過去データの出走回数が0のため、0で表示されています。第3章から結果を足し算すると反映されます。"
     )
-chart_df = build_venue_chart_df(past_df)
-st.bar_chart(chart_df, use_container_width=True)
+
+st.subheader(f"📈 {selected_venue} 艇番別 1〜3着回数")
+counts_chart_df = build_venue_counts_chart_df(past_df)
+st.bar_chart(counts_chart_df, use_container_width=True)
+
+st.subheader(f"📊 {selected_venue} 艇番別 3連率（%）")
+top3_rate_chart_df = build_venue_top3_rate_chart_df(past_df)
+st.bar_chart(top3_rate_chart_df, use_container_width=True)
 
 with st.expander("過去データCSVの確認・差し替え", expanded=False):
     st.dataframe(past_df, use_container_width=True, hide_index=True)
