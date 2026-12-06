@@ -350,29 +350,30 @@ past_df = st.session_state[past_state_key]
 
 
 # --- 予想確率の表示 ---
+# --- 予想確率の表示（iPhone縦画面でも見やすいレイアウト） ---
 st.subheader(f"📊 {selected_venue} 入賞確率予想")
 prob_df = compute_probabilities(past_df, prior_weight=prior_weight)
 
-prob_col1, prob_col2 = st.columns([1.2, 1.8])
-with prob_col1:
-    st.dataframe(
-        prob_df,
-        use_container_width=True,
-        hide_index=True,
-        column_order=[
-            "艇番",
-            "出走回数",
-            "1着確率(%)",
-            "2着確率(%)",
-            "3着確率(%)",
-            "3連対目安(%)",
-        ],
-    )
-    
-with prob_col2:
-    chart_df = prob_df.set_index("艇番")[["1着確率(%)", "2着確率(%)", "3着確率(%)"]]
-    st.bar_chart(chart_df, height=260)
+# 短い列名にして横幅を節約
+compact_prob_df = prob_df.rename(
+    columns={
+        "艇番": "艇",
+        "出走回数": "走",
+        "1着確率(%)": "1着%",
+        "2着確率(%)": "2着%",
+        "3着確率(%)": "3着%",
+        "3連対目安(%)": "3連対%",
+    }
+)[["艇", "走", "1着%", "2着%", "3着%", "3連対%"]]
 
+st.dataframe(
+    compact_prob_df,
+    use_container_width=True,
+    hide_index=True,
+)
+
+chart_df = prob_df.set_index("艇番")[["1着確率(%)", "2着確率(%)", "3着確率(%)"]]
+st.bar_chart(chart_df, height=260)
 
 st.divider()
 
