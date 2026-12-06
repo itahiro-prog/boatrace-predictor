@@ -441,7 +441,13 @@ with st.expander("本日の1R〜12R 自動集計プレビューを見る", expan
     st.dataframe(tally_df, use_container_width=True, hide_index=True)
 
 
-# --- アクションボタン（日付付きCSV保存・過去データへ足し算・過去データを上書き・リセット） ---
+# --- 誤タッチ防止用の確認スイッチ ---
+confirm_update = st.checkbox(
+    f"⚠️ {selected_venue} の過去データを更新する（誤操作防止のためチェック）",
+    value=False,
+    key=f"confirm_past_update_{selected_venue}",
+)
+
 act_col1, act_col2, act_col3, act_col4 = st.columns(4)
 
 with act_col1:
@@ -450,7 +456,12 @@ with act_col1:
         st.success(f"保存しました: `{saved_file}`")
 
 with act_col2:
-    if st.button("➕ 過去データに足し算", type="primary", use_container_width=True):
+    if st.button(
+        "➕ 過去データに足し算",
+        type="primary",
+        use_container_width=True,
+        disabled=not confirm_update,
+    ):
         if dup_races:
             st.error(
                 f"重複艇番があるため加算を中止しました: {', '.join(dup_races)}"
@@ -468,7 +479,11 @@ with act_col2:
             st.rerun()
 
 with act_col3:
-    if st.button("📝 過去データを上書き", use_container_width=True):
+    if st.button(
+        "📝 過去データを上書き",
+        use_container_width=True,
+        disabled=not confirm_update,
+    ):
         if dup_races:
             st.error(
                 f"重複艇番があるため上書きを中止しました: {', '.join(dup_races)}"
@@ -484,7 +499,6 @@ with act_col4:
     if st.button("🔄 1R〜12R入力をクリア", use_container_width=True):
         st.session_state[race_state_key] = default_race_df()
         st.rerun()
-
 
 st.divider()
 
