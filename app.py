@@ -800,23 +800,16 @@ st.divider()
 
 
 # =====================================================================
-# 2. 出走選手を割り当てる
+# 2. 出走選手を割り当てる（1R〜12R一括管理・即反映）
 # =====================================================================
-st.header("2️⃣ 出走選手を割り当てる（1〜6号艇）")
+st.header("2️⃣ 出走選手を割り当てる（1R〜12R一括対応）")
 
 selected_riders: dict[int, str] = {}
 rider_names_sorted = sorted(riders_df["選手名"].unique().tolist())
 rider_options = ["（未選択 / 平均）"] + rider_names_sorted
 
-for boat_no in range(1, 7):
-    select_key = f"rider_select_{selected_venue}_{selected_date.isoformat()}_{boat_no}"
-    if select_key not in st.session_state:
-        st.session_state[select_key] = "（未選択 / 平均）"
-    elif st.session_state[select_key] not in rider_options:
-        st.session_state[select_key] = "（未選択 / 平均）"
-
 target_race_no = st.selectbox(
-    "出走表CSVから反映するレース（1R〜12R）",
+    "予想・表示するレース（1R〜12R）",
     options=list(range(1, 13)),
     format_func=lambda r: f"{r}R",
     index=0,
@@ -825,19 +818,19 @@ target_race_no = st.selectbox(
 target_race_label = f"{target_race_no}R"
 race_row = lineup_df[lineup_df["レース"] == target_race_label].iloc[0]
 
-if st.button(
-    f"📥 {target_race_label} の出走選手を1〜6号艇に反映",
-    use_container_width=True,
-    key=f"apply_lineup_btn_{selected_venue}_{selected_date.isoformat()}_{target_race_no}",
-):
+# 選択したレース（例: 5R）の出走表CSV選手を1〜6号艇に自動反映
+auto_applied_key = f"auto_lineup_applied_{selected_venue}_{selected_date.isoformat()}_{target_race_no}"
+if auto_applied_key not in st.session_state:
     for boat_no in range(1, 7):
         csv_rider_name = str(race_row.get(f"{boat_no}号艇", "")).strip()
-        select_key = f"rider_select_{selected_venue}_{selected_date.isoformat()}_{boat_no}"
+        select_key = f"rider_select_{selected_venue}_{selected_date.isoformat()}_{target_race_no}_{boat_no}"
         if csv_rider_name and csv_rider_name in rider_options:
             st.session_state[select_key] = csv_rider_name
-        else:
+        elif select_key not in st.session_state:
             st.session_state[select_key] = "（未選択 / 平均）"
-    st.rerun()
+    st.session_state[auto_applied_key] = True
+
+st.subheader(f"🚤 {target_race_label} の出走選手（1〜6号艇）")
 
 rider_assign_mode = st.radio(
     "選手割り当て方法",
@@ -848,43 +841,72 @@ rider_assign_mode = st.radio(
 
 if rider_assign_mode == "セレクト選択":
     for boat_no in range(1, 7):
-        select_key = f"rider_select_{selected_venue}_{selected_date.isoformat()}_{boat_no}"
+        select_key = f"rider_select_{selected_venue}_{selected_date.isoformat()}_{target_race_no}_{boat_no}"
+        if select_key not in st.session_state or st.session_state[select_key] not in rider_options:
+            st.session_state[select_key] = "（未選択 / 平均）"
         selected_riders[boat_no] = st.selectbox(
-            f"{boat_no}号艇 出走選手",
+            f"{target_race_label} {boat_no}号艇 出走選手",
             options=rider_options,
             key=select_key,
         )
 else:
-    with st.form(key=f"rider_direct_form_{selected_venue}_{selected_date.isoformat()}"):
+    with st.form(key=f"rider_direct_form_{selected_venue}_{selected_date.isoformat()}_{target_race_no}"):
         st.caption(
-            "入力途中の自動再描画を防ぐため、6艇分を入力してから「✅ 選手入力を反映」を押してください。"
+            f"{target_race_label} の6艇分を入力してから「✅ {target_race_label} の選手を反映」を押してください。"
         )
         direct_inputs: dict[int, str] = {}
         for boat_no in range(1, 7):
-            select_key = f"rider_select_{selected_venue}_{selected_date.isoformat()}_{boat_no}"
+            select_key = f"rider_select_{selected_venue}_{selected_date.isoformat()}_{target_race_no}_{boat_no}"
             current_val = st.session_state.get(select_key, "（未選択 / 平均）")
             init_text = "" if current_val == "（未選択 / 平均）" else current_val
             direct_inputs[boat_no] = st.text_input(
-                f"{boat_no}号艇 選手名（直接入力）",
+                f"{target_race_label} {boat_no}号艇 選手名（直接入力）",
                 value=init_text,
                 placeholder="例: 山田",
-                key=f"rider_txt_{selected_venue}_{selected_date.isoformat()}_{boat_no}",
+                key=f"rider_txt_{selected_venue}_{selected_date.isoformat()}_{target_race_no}_{boat_no}",
             )
 
-        submitted_riders = st.form_submit_button("✅ 選手入力を反映", use_container_width=True)
+        submitted_riders = st.form_submit_button(
+            f"✅ {target_race_label} の選手を反映", use_container_width=True
+        )
         if submitted_riders:
             for boat_no in range(1, 7):
-                select_key = f"rider_select_{selected_venue}_{selected_date.isoformat()}_{boat_no}"
+                select_key = f"rider_select_{selected_venue}_{selected_date.isoformat()}_{target_race_no}_{boat_no}"
                 st.session_state[select_key] = match_rider_name(
                     direct_inputs[boat_no], rider_names_sorted
                 )
             st.rerun()
 
     for boat_no in range(1, 7):
-        select_key = f"rider_select_{selected_venue}_{selected_date.isoformat()}_{boat_no}"
+        select_key = f"rider_select_{selected_venue}_{selected_date.isoformat()}_{target_race_no}_{boat_no}"
         selected_riders[boat_no] = st.session_state.get(select_key, "（未選択 / 平均）")
 
-with st.expander("出走選手CSV読込・ひな形ダウンロード", expanded=False):
+with st.expander("📋 1R〜12R 出走選手の一括編集・CSV読込", expanded=False):
+    st.caption("1R〜12Rの全出走表をまとめて編集し、「💾 1R〜12Rを一括保存」で反映できます。")
+    with st.form(key=f"bulk_lineup_form_{selected_venue}_{selected_date.isoformat()}"):
+        edited_lineup_df = st.data_editor(
+            lineup_df,
+            use_container_width=True,
+            hide_index=True,
+            num_rows="fixed",
+            key=f"lineup_editor_{selected_venue}_{selected_date.isoformat()}",
+        )
+        bulk_save_clicked = st.form_submit_button("💾 1R〜12Rを一括保存", use_container_width=True)
+        if bulk_save_clicked:
+            normalized_bulk = normalize_lineup_df(edited_lineup_df)
+            st.session_state[lineup_state_key] = normalized_bulk
+            for r_num in range(1, 13):
+                r_lbl = f"{r_num}R"
+                r_row = normalized_bulk[normalized_bulk["レース"] == r_lbl].iloc[0]
+                for b_num in range(1, 7):
+                    c_name = str(r_row.get(f"{b_num}号艇", "")).strip()
+                    s_key = f"rider_select_{selected_venue}_{selected_date.isoformat()}_{r_num}_{b_num}"
+                    st.session_state[s_key] = c_name if (c_name and c_name in rider_options) else "（未選択 / 平均）"
+                st.session_state[f"auto_lineup_applied_{selected_venue}_{selected_date.isoformat()}_{r_num}"] = True
+            st.success("1R〜12Rの出走選手を一括保存・反映しました。")
+            st.rerun()
+
+    st.divider()
     st.download_button(
         label="📄 1R〜12R 出走選手ひな形CSVをダウンロード",
         data=df_to_csv_bytes(create_lineup_template_df()),
@@ -899,9 +921,18 @@ with st.expander("出走選手CSV読込・ひな形ダウンロード", expanded
         key=f"upload_lineup_{selected_venue}_{selected_date.isoformat()}",
     )
     if uploaded_lineup_csv is not None:
-        lineup_df = normalize_lineup_df(read_csv_auto_encoding(uploaded_lineup_csv))
-        st.session_state[lineup_state_key] = lineup_df
-        st.success("1R〜12Rの出走選手CSVを読み込みました。")
+        parsed_lineup = normalize_lineup_df(read_csv_auto_encoding(uploaded_lineup_csv))
+        st.session_state[lineup_state_key] = parsed_lineup
+        for r_num in range(1, 13):
+            r_lbl = f"{r_num}R"
+            r_row = parsed_lineup[parsed_lineup["レース"] == r_lbl].iloc[0]
+            for b_num in range(1, 7):
+                c_name = str(r_row.get(f"{b_num}号艇", "")).strip()
+                s_key = f"rider_select_{selected_venue}_{selected_date.isoformat()}_{r_num}_{b_num}"
+                st.session_state[s_key] = c_name if (c_name and c_name in rider_options) else "（未選択 / 平均）"
+            st.session_state[f"auto_lineup_applied_{selected_venue}_{selected_date.isoformat()}_{r_num}"] = True
+        st.success("1R〜12Rの出走選手CSVを一括読み込み・反映しました。")
+        st.rerun()
 
     uploaded_riders_csv = st.file_uploader(
         "選手戦績CSVをアップロード（選手名,出走回数,1着回数,2着回数,3着回数）",
