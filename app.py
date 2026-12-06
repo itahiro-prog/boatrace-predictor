@@ -554,14 +554,7 @@ def compute_probabilities(
         rows.append(
             {
                 "艇番": f"{idx + 1}号艇",
-                "出走回数": runs_list[idx],
-                "1着確率(%)": round(float(p1_norm[idx]) * 100, 1),
-                "2着確率(%)": round(float(p2_norm[idx]) * 100, 1),
-                "3着確率(%)": round(float(p3_norm[idx]) * 100, 1),
-                "3連対目安(%)": round(p_top3 * 100, 1),
-            }
-        )
-    return pd.DataFrame(rows)
+                "
 
 def compute_trifecta_main_and_upset(
     prob_df: pd.DataFrame,
@@ -1081,69 +1074,4 @@ with st.expander("結果CSVの読込・DL／過去データへの足し算", exp
         key=f"confirm_past_action_{selected_venue}",
     )
     if st.button(
-        "➕ 過去データに足し算（未反映レースのみ）",
-        type="primary",
-        use_container_width=True,
-        disabled=not confirm_past_action,
-    ):
-        if dup_races:
-            st.error(f"重複艇番があるため加算を中止しました: {', '.join(dup_races)}")
-        else:
-            unapplied_tally, newly_added = tally_unapplied_races(normalized_race_df, applied_races)
-            if not newly_added:
-                st.info("新しく足し算できる未反映レースがありません。")
-            else:
-                updated_past = past_df.copy()
-                for col in ["1着回数", "2着回数", "3着回数", "出走回数"]:
-                    updated_past[col] = (
-                        pd.to_numeric(updated_past[col], errors="coerce").fillna(0).astype(int)
-                        + pd.to_numeric(unapplied_tally[col], errors="coerce").fillna(0).astype(int)
-                    )
-                st.session_state[past_state_key] = updated_past
-                save_past_df(updated_past, past_path)
-                applied_races.update(newly_added)
-                st.session_state[applied_races_key] = applied_races
-                st.success(f"{selected_venue} の過去データに **{', '.join(f'{r}R' for r in newly_added)}** を加算しました。")
-                st.rerun()
-
-
-st.divider()
-
-
-# =====================================================================
-# 4. 次のレースの入賞確率・3連単・大穴を予想する
-# =====================================================================
-finished_count = sum(
-    1
-    for _, row in normalized_race_df.iterrows()
-    if any(1 <= int(row[c]) <= 6 for c in ("1着", "2着", "3着"))
-)
-next_race_no = min(12, finished_count + 1)
-
-st.header(f"4️⃣ 次のレース（{next_race_no}R目安）入賞確率・3連単・大穴予想")
-
-prob_df = compute_probabilities(
-    past_df=past_df,
-    recent_tally_df=tally_df,
-    riders_df=riders_df,
-    selected_riders=selected_riders,
-    prior_weight=prior_weight,
-    recent_weight=recent_weight,
-    rider_weight=rider_weight,
-)
-
-st.subheader(f"📊 {selected_venue} {next_race_no}R目安 入賞確率")
-render_mobile_prob_table(prob_df)
-
-top_n_tri = 5
-main_tri_df, upset_tri_df = compute_trifecta_main_and_upset(
-    prob_df=prob_df,
-    top_n=top_n_tri,
-    upset_max_prob=upset_max_prob,
-)
-
-st.subheader(f"🎯 {selected_venue} 3連単 本命・上位候補（上位5点）")
-render_trifecta_table(main_tri_df.head(5), score_col="推定確率(%)")
-
-st.subheader(f"💥 {selected_venue} 3連単 大穴候補（上位5点）")
-render_trifecta_table(upset_tri_df.head(5), score_col="大穴スコア")
+        "➕ 過去
