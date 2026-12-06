@@ -343,12 +343,25 @@ def tally_unapplied_races(
     return tally_race_df(sub_df), newly_applied
 
 
-def compute_probabilities(past_df: pd.DataFrame, prior_weight: float = 5.0) -> pd.DataFrame:
+def compute_probabilities(
+    past_df: pd.DataFrame,
+    recent_tally_df: pd.DataFrame | None = None,
+    prior_weight: float = 5.0,
+    recent_weight: float = 1.5,
+) -> pd.DataFrame:
     """
-    過去データ（1着・2着・3着・出走回数）から入賞確率を計算する。
-    prior_weight が大きいほど事前分布の重みが強くなる。
+    過去データに本日の1R〜12R集計（重み付き）を加味して入賞確率を計算する。
+    recent_weight が大きいほど本日の1R〜12R結果が強く反映される。
     """
-    norm = normalize_past_df(past_df)
+    norm = normalize_past_df(past_df).astype({"艇番": str})
+    for c in ["1着回数", "2着回数", "3着回数", "出走回数"]:
+        norm[c] = pd.to_numeric(norm[c], errors="coerce").fillna(0.0)
+
+    if recent_tally_df is not None and recent_weight > 0.0:
+        rec = normalize_past_df(recent_tally_df)
+        for c in ["1着回数", "2着回数", "3着回数", "出走回数"]:
+            norm[c] = norm[c] + pd.to_numeric(rec[c], errors="coerce").fillna(0.0) * float(recent_weight)
+
     base_1st = np.array([0.45, 0.18, 0.14, 0.10, 0.08, 0.05])
     base_2nd = np.array([0.22, 0.22, 0.18, 0.15, 0.13, 0.10])
     base_3rd = np.array([0.14, 0.18, 0.20, 0.18, 0.16, 0.14])
@@ -370,7 +383,7 @@ def compute_probabilities(past_df: pd.DataFrame, prior_weight: float = 5.0) -> p
         rows.append(
             {
                 "艇番": boat,
-                "出走回数": int(runs),
+                "出走回数": int(round(runs)),
                 "1着確率(%)": round(p1 * 100, 1),
                 "2着確率(%)": round(p2 * 100, 1),
                 "3着確率(%)": round(p3 * 100, 1),
@@ -438,6 +451,13 @@ with st.sidebar:
         value=5.0,
         step=1.0,
     )
+    recent_weight = st.slider(
+        "本日1R〜12Rの重み（0で過去データのみ）",
+        min_value=0.0,
+        max_value=5.0,
+        value=1.5,
+        step=0.5,
+    )
     with st.expander("CSVフォーマット仕様を見る"):
         st.caption("1R〜12R結果CSV：`レース,1着,2着,3着`（0〜6の整数）")
         st.code("レース,1着,2着,3着\n1R,1,2,3\n2R,2,4,1", language="csv")
@@ -488,11 +508,23 @@ if applied_races_key not in st.session_state:
 
 past_df = st.session_state[past_state_key]
 applied_races: set[int] = st.session_state[applied_races_key]
+current_race_for_prob = normalize_race_df(st.session_state[race_state_key])
+current_tally_for_prob = tally_race_df(current_race_for_prob)
 
 
 # --- 予想確率の表示（iPhone縦画面でも見やすい表＋グラフ） ---
 st.subheader(f"📊 {selected_venue} 入賞確率予想")
-prob_df = compute_probabilities(past_df, prior_weight=prior_weight)
+if recent_weight > 0.0:
+    st.caption(f"過去データ ＋ 本日1R〜12R（重み {recent_weight:.1f}倍）を反映中")
+else:
+    st.caption("過去データのみで算出中（本日重み 0.0）")
+
+prob_df = compute_probabilities(
+    past_df,
+    recent_tally_df=current_tally_for_prob,
+    prior_weight=prior_weight,
+    recent_weight=recent_weight,
+)
 
 render_mobile_prob_table(prob_df)
 
