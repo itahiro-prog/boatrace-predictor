@@ -196,7 +196,6 @@ def normalize_riders_df(df: pd.DataFrame) -> pd.DataFrame:
     out = out.drop_duplicates(subset=["選手名"], keep="last").reset_index(drop=True)
     return out[RIDER_COLS]
 
-
 def normalize_lineup_df(df: pd.DataFrame) -> pd.DataFrame:
     grid: dict[str, dict[str, str]] = {
         f"{r}R": {f"{b}号艇": "" for b in range(1, 7)} for r in range(1, 13)
@@ -464,6 +463,104 @@ def compute_rider_multipliers(
     for boat_no in range(1, 7):
         idx = boat_no - 1
         rider_name = str(selected_riders.get(boat_no, "")).strip()
+        if not rider_name or rider_name == "（未選択 / 平均）" or rider_name not in lookup:
+            continue
+
+        runs, w1, w2, w3 = lookup[rider_name]
+        denom = runs + smooth_runs
+        if denom <= 0.0:
+            continue
+
+        est_r1 = (w1 + smooth_runs * avg_r1) / denom
+        est_r2 = (w2 + smooth_runs * avg_r2) / denom
+        est_r3 = (w3 + smooth_runs * avg_r3) / denom
+
+        eff = float(rider_weight)
+        mult_1st[idx] = np.clip(1.0 + (est_r1 / avg_r1 - 1.0) * eff, 0.5, 1.8)
+        mult_2nd[idx] = np.clip(1.0 + (est_r2 / avg_r2 - 1.0) * eff, 0.5, 1.8)
+        mult_3rd[idx] = np.clip(1.0 + (est_r3 / avg_r3 - 1.0) * eff, 0.5, 1.8)
+
+    return mult_1st, mult_2nd, mult_3rd
+
+
+def compute_probabilities(
+    past_df: pd.DataFrame,
+    recent_tally_df: pd.DataFrame | None = None,
+    riders_df: pd.DataFrame | None = None,
+    selected_riders: dict[int, str] | None = None,
+    prior_weight: float = 5.0,
+    recent_weight: float = 1.5,
+    rider_weight: float = 1.0,
+) -> pd.DataFrame:
+    norm = normalize_past_df(past_df).astype({"艇番": str})
+    for c in ["1着回数", "2着回数", "3着回数", "出走回数"]:
+        norm[c] = pd.to_numeric(norm[c], errors="coerce").fillna(0.0)
+
+    if recent_tally_df is not None and recent_weight > 0.0:
+        rec = normalize_past_df(recent_tally_df)
+        for c in ["1着回数", "2着回数", "3着回数", "出走回数"]:
+            norm[c] = (
+                norm[c]
+                + pd.to_numeric(rec[c], errors="coerce").fillna(0.0) * float(recent_weight)
+            )
+
+    base_1st = np.array([0.45, 0.18, 0.14, 0.10, 0.08, 0.05])
+    base_2nd = np.array([0.22, 0.22, 0.18, 0.15, 0.13, 0.10])
+    base_3rd = np.array([0.14, 0.18, 0.20, 0.18, 0.16, 0.14])
+
+    m1, m2, m3 = compute_rider_multipliers(
+        riders_df=riders_df if riders_df is not None else default_riders_df(),
+        selected_riders=selected_riders if selected_riders is not None else {},
+        rider_weight=rider_weight,
+    )
+
+    p1_raw = np.zeros(6, dtype=float)
+    p2_raw = np.zeros(6, dtype=float)
+    p3_raw = np.zeros(6, dtype=float)
+    runs_list: list[int] = []
+
+    for idx in range(6):
+        w1 = float(norm.loc[idx, "1着回数"])
+        w2 = float(norm.loc[idx, "2着回数"])
+        w3 = float(norm.loc[idx, "3着回数"])
+        runs = float(norm.loc[idx, "出走回数"])
+        runs_list.append(int(round(runs)))
+
+        denom = runs + prior_weight
+        p1_raw[idx] = max(
+            0.0,
+            ((w1 + prior_weight * base_1st[idx]) / denom if denom > 0 else base_1st[idx])
+            * m1[idx],
+        )
+        p2_raw[idx] = max(
+            0.0,
+            ((w2 + prior_weight * base_2nd[idx]) / denom if denom > 0 else base_2nd[idx])
+            * m2[idx],
+        )
+        p3_raw[idx] = max(
+            0.0,
+            ((w3 + prior_weight * base_3rd[idx]) / denom if denom > 0 else base_3rd[idx])
+            * m3[idx],
+        )
+
+    p1_norm = p1_raw / p1_raw.sum() if p1_raw.sum() > 0 else base_1st
+    p2_norm = p2_raw / p2_raw.sum() if p2_raw.sum() > 0 else base_2nd
+    p3_norm = p3_raw / p3_raw.sum() if p3_raw.sum() > 0 else base_3rd
+
+    rows = []
+    for idx in range(6):
+        p_top3 = min(1.0, max(0.0, float(p1_norm[idx] + p2_norm[idx] + p3_norm[idx])))
+        rows.append(
+            {
+                "艇番": f"{idx + 1}号艇",
+                "出走回数": runs_list[idx],
+                "1着確率(%)": round(float(p1_norm[idx]) * 100, 1),
+                "2着確率(%)": round(float(p2_norm[idx]) * 100, 1),
+                "3着確率(%)": round(float(p3_norm[idx]) * 100, 1),
+                "3連対目安(%)": round(p_top3 * 100, 1),
+            }
+        )
+    return pd.DataFrame(rows)
 
 def compute_trifecta_main_and_upset(
     prob_df: pd.DataFrame,
