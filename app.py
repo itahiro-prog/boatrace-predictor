@@ -315,6 +315,34 @@ def tally_race_df(race_df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def tally_unapplied_races(
+    race_df: pd.DataFrame, already_applied: set[int]
+) -> tuple[pd.DataFrame, list[int]]:
+    """
+    入力済みのレース（1〜6の着順が1つ以上あるレース）のうち、
+    already_applied に含まれない未反映レースだけを集計し、今回加算したレース番号リストを返す。
+    """
+    target_rows = []
+    newly_applied: list[int] = []
+
+    for idx, row in race_df.iterrows():
+        race_no = idx + 1
+        b1 = int(row["1着"])
+        b2 = int(row["2着"])
+        b3 = int(row["3着"])
+        has_result = any(1 <= b <= 6 for b in (b1, b2, b3))
+
+        if has_result and race_no not in already_applied:
+            target_rows.append(row)
+            newly_applied.append(race_no)
+
+    if not target_rows:
+        return tally_race_df(pd.DataFrame(columns=RACE_COLS)), []
+
+    sub_df = pd.DataFrame(target_rows)
+    return tally_race_df(sub_df), newly_applied
+
+
 def compute_probabilities(past_df: pd.DataFrame, prior_weight: float = 5.0) -> pd.DataFrame:
     """
     過去データ（1着・2着・3着・出走回数）から入賞確率を計算する。
@@ -398,7 +426,7 @@ with st.sidebar:
         """
         1. **開催場と日付を選択**：画面一番上で開催場（12場）を選び、対象日を指定します。
         2. **1R〜12Rを入力（またはCSV読込）**：選択式（`0〜6`）または直接入力（`123` / `1-2-3`）で入力するか、1R〜12R結果CSVをアップロードします。
-        3. **過去データへ反映**：下の「⚠️ 過去データ更新を開く」から、同意チェック後に**足し算**または**上書き**を実行します。
+        3. **過去データへ反映**：下の「⚠️ 過去データ更新を開く」から、同意チェック後に**足し算**（未反映レースのみ）または**上書き**を実行します。
         4. **CSV保存・ダウンロード**：日付付きCSV保存やブラウザダウンロードを行います。
         """
     )
@@ -437,6 +465,7 @@ selected_date = st.date_input(
 
 past_state_key = f"past_df_{selected_venue}"
 race_state_key = f"race_df_{selected_venue}_{selected_date.isoformat()}"
+applied_races_key = f"applied_races_{selected_venue}_{selected_date.isoformat()}"
 
 if past_state_key not in st.session_state:
     loaded_past, past_path = load_or_create_venue_past_df(selected_venue)
@@ -454,7 +483,11 @@ if race_state_key not in st.session_state:
     else:
         st.session_state[race_state_key] = default_race_df()
 
+if applied_races_key not in st.session_state:
+    st.session_state[applied_races_key] = set()
+
 past_df = st.session_state[past_state_key]
+applied_races: set[int] = st.session_state[applied_races_key]
 
 
 # --- 予想確率の表示（iPhone縦画面でも見やすい表＋グラフ） ---
@@ -481,7 +514,9 @@ uploaded_race_csv = st.file_uploader(
 if uploaded_race_csv is not None:
     parsed_race = normalize_race_df(read_csv_auto_encoding(uploaded_race_csv))
     st.session_state[race_state_key] = parsed_race
-    st.success("1R〜12R結果CSVを読み込みました。")
+    st.session_state[applied_races_key] = set()
+    applied_races = st.session_state[applied_races_key]
+    st.success("1R〜12R結果CSVを読み込みました（加算済み履歴をリセットしました）。")
 
 uploaded_past_csv = st.file_uploader(
     f"{selected_venue} 過去データCSVをアップロード（艇番,1着回数,2着回数,3着回数,出走回数）",
@@ -501,6 +536,10 @@ st.divider()
 
 # --- 1R〜12R 入力（選択式・直接入力 切り替え対応） ---
 st.subheader(f"📝 {selected_venue}（{selected_date.isoformat()}）1R〜12R 結果入力")
+
+if applied_races:
+    applied_label = ", ".join(f"{r}R" for r in sorted(applied_races))
+    st.caption(f"過去データへ加算済みレース: {applied_label}（次回「足し算」時は未反映レースのみ加算）")
 
 input_mode = st.radio(
     "入力方法を選択",
@@ -610,13 +649,19 @@ if st.button("💾 日付付きCSV保存", use_container_width=True):
 
 if st.button("🔄 1R〜12R入力をクリア", use_container_width=True):
     st.session_state[race_state_key] = default_race_df()
+    st.session_state[applied_races_key] = set()
     st.rerun()
 
 
 # --- 誤タップ防止：過去データの「足し算」「上書き」（初期状態は折りたたみ・縦並び） ---
 with st.expander("⚠️ 過去データ更新を開く（足し算・上書き）", expanded=False):
+    applied_text = (
+        ", ".join(f"{r}R" for r in sorted(applied_races))
+        if applied_races
+        else "なし"
+    )
     st.caption(
-        f"対象ファイル: `{past_path}`（1着・2着・3着に重複艇番がある場合は実行されません）"
+        f"対象ファイル: `{past_path}` ／ 加算済みレース: {applied_text}"
     )
     confirm_past_action = st.checkbox(
         f"{selected_venue} の過去データを更新することに同意する",
@@ -625,7 +670,7 @@ with st.expander("⚠️ 過去データ更新を開く（足し算・上書き�
     )
 
     if st.button(
-        "➕ 過去データに足し算",
+        "➕ 過去データに足し算（未反映レースのみ）",
         type="primary",
         use_container_width=True,
         disabled=not confirm_past_action,
@@ -635,16 +680,28 @@ with st.expander("⚠️ 過去データ更新を開く（足し算・上書き�
                 f"重複艇番があるため加算を中止しました: {', '.join(dup_races)}"
             )
         else:
-            updated_past = past_df.copy()
-            for col in ["1着回数", "2着回数", "3着回数", "出走回数"]:
-                updated_past[col] = (
-                    pd.to_numeric(updated_past[col], errors="coerce").fillna(0).astype(int)
-                    + pd.to_numeric(tally_df[col], errors="coerce").fillna(0).astype(int)
+            unapplied_tally, newly_added = tally_unapplied_races(
+                normalized_race_df, applied_races
+            )
+            if not newly_added:
+                st.info("新しく過去データに足し算できる未反映レースがありません。")
+            else:
+                updated_past = past_df.copy()
+                for col in ["1着回数", "2着回数", "3着回数", "出走回数"]:
+                    updated_past[col] = (
+                        pd.to_numeric(updated_past[col], errors="coerce").fillna(0).astype(int)
+                        + pd.to_numeric(unapplied_tally[col], errors="coerce").fillna(0).astype(int)
+                    )
+                st.session_state[past_state_key] = updated_past
+                save_past_df(updated_past, past_path)
+                applied_races.update(newly_added)
+                st.session_state[applied_races_key] = applied_races
+
+                added_str = ", ".join(f"{r}R" for r in newly_added)
+                st.success(
+                    f"{selected_venue} の過去データ（`{past_path}`）に **{added_str}** を加算しました。"
                 )
-            st.session_state[past_state_key] = updated_past
-            save_past_df(updated_past, past_path)
-            st.success(f"{selected_venue} の過去データ（`{past_path}`）に集計を加算しました。")
-            st.rerun()
+                st.rerun()
 
     if st.button(
         "📝 過去データを上書き",
@@ -659,6 +716,12 @@ with st.expander("⚠️ 過去データ更新を開く（足し算・上書き�
             overwritten_past = normalize_past_df(tally_df)
             st.session_state[past_state_key] = overwritten_past
             save_past_df(overwritten_past, past_path)
+            has_res_races = {
+                idx + 1
+                for idx, row in normalized_race_df.iterrows()
+                if any(1 <= int(row[c]) <= 6 for c in ("1着", "2着", "3着"))
+            }
+            st.session_state[applied_races_key] = has_res_races
             st.success(f"{selected_venue} の過去データ（`{past_path}`）を今回の集計で上書きしました。")
             st.rerun()
 
