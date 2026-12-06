@@ -341,6 +341,39 @@ def summarize_venue_feature(past_df: pd.DataFrame) -> dict[str, str]:
     }
 
 
+def build_venue_chart_df(past_df: pd.DataFrame) -> pd.DataFrame:
+    norm = normalize_past_df(past_df)
+    rows = []
+    for _, r in norm.iterrows():
+        runs = int(r["出走回数"])
+        if runs > 0:
+            r1 = round(int(r["1着回数"]) / runs * 100.0, 1)
+            r2 = round(int(r["2着回数"]) / runs * 100.0, 1)
+            r3 = round(int(r["3着回数"]) / runs * 100.0, 1)
+        else:
+            r1, r2, r3 = 0.0, 0.0, 0.0
+        rows.append(
+            {
+                "艇番": str(r["艇番"]),
+                "1着率(%)": r1,
+                "2着率(%)": r2,
+                "3着率(%)": r3,
+            }
+        )
+    return pd.DataFrame(rows).set_index("艇番")
+
+
+def build_all_venues_compare_df() -> pd.DataFrame:
+    rows = []
+    for v in VENUES:
+        v_df, _ = load_or_create_venue_past_df(v)
+        b1_runs = int(v_df.loc[0, "出走回数"])
+        b1_w1 = int(v_df.loc[0, "1着回数"])
+        b1_rate = round(b1_w1 / b1_runs * 100.0, 1) if b1_runs > 0 else 0.0
+        rows.append({"開催場": v, "1号艇1着率(%)": b1_rate})
+    return pd.DataFrame(rows).set_index("開催場")
+
+
 def parse_direct_top3(raw_text: str) -> tuple[int, int, int] | None:
     s = str(raw_text).strip()
     if s == "" or s == "0":
@@ -773,6 +806,18 @@ st.info(
     f"4〜6号艇1着比率: **{venue_feat['4〜6号艇1着比率']}**"
 )
 
+with st.expander(f"📈 {selected_venue} の艇番別入賞率グラフ・12場比較", expanded=True):
+    total_past_runs = int(past_df["出走回数"].sum())
+    if total_past_runs <= 0:
+        st.caption("※ まだ過去データの出走回数が0のため、0%で表示されています。第3章から結果を足し算するとグラフに反映されます。")
+    st.markdown(f"**{selected_venue} 艇番別 1〜3着率（%）**")
+    chart_df = build_venue_chart_df(past_df)
+    st.bar_chart(chart_df, use_container_width=True)
+
+    st.markdown("**全12場 1号艇1着率（%）比較**")
+    all_venues_df = build_all_venues_compare_df()
+    st.bar_chart(all_venues_df, use_container_width=True)
+
 with st.expander("過去データCSVの確認・差し替え", expanded=False):
     st.dataframe(past_df, use_container_width=True, hide_index=True)
     uploaded_past_csv = st.file_uploader(
@@ -834,7 +879,7 @@ rider_assign_mode = st.radio(
     "選手割り当て方法",
     options=["セレクト選択", "直接入力（確定ボタン式・IME安定）"],
     horizontal=False,
-    key=f"rider_assign_mode_{selected_venue}_{selected_date.isoformat()}",
+    key="rider_assign_mode_v2",
 )
 
 if rider_assign_mode == "セレクト選択":
@@ -1029,7 +1074,6 @@ else:
             parse_errors.append(race_label)
         else:
             current_race_df.loc[idx, ["1着", "2着", "3着"]] = [parsed[0], parsed[1], parsed[2]]
-            
 
 normalized_race_df = normalize_race_df(current_race_df)
 st.session_state[race_state_key] = normalized_race_df
