@@ -651,16 +651,4 @@ def render_mobile_prob_table(df: pd.DataFrame) -> None:
             f"<td style='padding:6px 2px; text-align:right;'>{r['1着確率(%)']:.1f}%</td>"
             f"<td style='padding:6px 2px; text-align:right;'>{r['2着確率(%)']:.1f}%</td>"
             f"<td style='padding:6px 2px; text-align:right;'>{r['3着確率(%)']:.1f}%</td>"
-            f"<td style='padding:6px 2px; text-align:right; font-weight:600;'>{r['3連対目安(%)']:.1f}%</td>"
-            f"</tr>"
-        )
-    st.markdown(
-        f"""
-        <div style="width:100%; margin-bottom:0.75rem;">
-          <table style="width:100%; border-collapse:collapse; font-size:13px; table-layout:fixed;">
-            <thead>
-              <tr style="border-bottom:2px solid #ccc; text-align:left;">
-                <th style="width:14%; padding:6px 2px;">艇</th>
-                <th style="width:12%; padding:6px 2px; text-align:right;">走</th>
-                <th style="width:18%; padding:6px 2px; text-align:right;">1着</th>
-                <th
+            f"<td style='padding:6px 2px; text-align:right; font-weight:6
