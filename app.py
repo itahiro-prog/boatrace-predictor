@@ -464,97 +464,6 @@ def compute_rider_multipliers(
     for boat_no in range(1, 7):
         idx = boat_no - 1
         rider_name = str(selected_riders.get(boat_no, "")).strip()
-        if not rider_name or rider_name == "（未選択 / 平均）" or rider_name not in lookup:
-            continue
-
-        runs, w1, w2, w3 = lookup[rider_name]
-        denom = runs + smooth_runs
-        if denom <= 0.0:
-            continue
-
-        est_r1 = (w1 + smooth_runs * avg_r1) / denom
-        est_r2 = (w2 + smooth_runs * avg_r2) / denom
-        est_r3 = (w3 + smooth_runs * avg_r3) / denom
-
-        eff = float(rider_weight)
-        mult_1st[idx] = np.clip(1.0 + (est_r1 / avg_r1 - 1.0) * eff, 0.5, 1.8)
-        mult_2nd[idx] = np.clip(1.0 + (est_r2 / avg_r2 - 1.0) * eff, 0.5, 1.8)
-        mult_3rd[idx] = np.clip(1.0 + (est_r3 / avg_r3 - 1.0) * eff, 0.5, 1.8)
-
-    return mult_1st, mult_2nd, mult_3rd
-
-
-def compute_probabilities(
-    past_df: pd.DataFrame,
-    recent_tally_df: pd.DataFrame | None = None,
-    riders_df: pd.DataFrame | None = None,
-    selected_riders: dict[int, str] | None = None,
-    prior_weight: float = 5.0,
-    recent_weight: float = 1.5,
-    rider_weight: float = 1.0,
-) -> pd.DataFrame:
-    norm = normalize_past_df(past_df).astype({"艇番": str})
-    for c in ["1着回数", "2着回数", "3着回数", "出走回数"]:
-        norm[c] = pd.to_numeric(norm[c], errors="coerce").fillna(0.0)
-
-    if recent_tally_df is not None and recent_weight > 0.0:
-        rec = normalize_past_df(recent_tally_df)
-        for c in ["1着回数", "2着回数", "3着回数", "出走回数"]:
-            norm[c] = (
-                norm[c]
-                + pd.to_numeric(rec[c], errors="coerce").fillna(0.0) * float(recent_weight)
-            )
-
-    base_1st = np.array([0.45, 0.18, 0.14, 0.10, 0.08, 0.05])
-    base_2nd = np.array([0.22, 0.22, 0.18, 0.15, 0.13, 0.10])
-    base_3rd = np.array([0.14, 0.18, 0.20, 0.18, 0.16, 0.14])
-
-    m1, m2, m3 = compute_rider_multipliers(
-        riders_df=riders_df if riders_df is not None else default_riders_df(),
-        selected_riders=selected_riders if selected_riders is not None else {},
-        rider_weight=rider_weight,
-    )
-
-    p1_raw = np.zeros(6, dtype=float)
-    p2_raw = np.zeros(6, dtype=float)
-    p3_raw = np.zeros(6, dtype=float)
-    runs_list: list[int] = []
-
-    for idx in range(6):
-        w1 = float(norm.loc[idx, "1着回数"])
-        w2 = float(norm.loc[idx, "2着回数"])
-        w3 = float(norm.loc[idx, "3着回数"])
-        runs = float(norm.loc[idx, "出走回数"])
-        runs_list.append(int(round(runs)))
-
-        denom = runs + prior_weight
-        p1_raw[idx] = max(
-            0.0,
-            ((w1 + prior_weight * base_1st[idx]) / denom if denom > 0 else base_1st[idx])
-            * m1[idx],
-        )
-        p2_raw[idx] = max(
-            0.0,
-            ((w2 + prior_weight * base_2nd[idx]) / denom if denom > 0 else base_2nd[idx])
-            * m2[idx],
-        )
-        p3_raw[idx] = max(
-            0.0,
-            ((w3 + prior_weight * base_3rd[idx]) / denom if denom > 0 else base_3rd[idx])
-            * m3[idx],
-        )
-
-    p1_norm = p1_raw / p1_raw.sum() if p1_raw.sum() > 0 else base_1st
-    p2_norm = p2_raw / p2_raw.sum() if p2_raw.sum() > 0 else base_2nd
-    p3_norm = p3_raw / p3_raw.sum() if p3_raw.sum() > 0 else base_3rd
-
-    rows = []
-    for idx in range(6):
-        p_top3 = min(1.0, max(0.0, float(p1_norm[idx] + p2_norm[idx] + p3_norm[idx])))
-        rows.append(
-            {
-                "艇番": f"{idx + 1}号艇",
-                "
 
 def compute_trifecta_main_and_upset(
     prob_df: pd.DataFrame,
@@ -1074,4 +983,69 @@ with st.expander("結果CSVの読込・DL／過去データへの足し算", exp
         key=f"confirm_past_action_{selected_venue}",
     )
     if st.button(
-        "➕ 過去
+        "➕ 過去データに足し算（未反映レースのみ）",
+        type="primary",
+        use_container_width=True,
+        disabled=not confirm_past_action,
+    ):
+        if dup_races:
+            st.error(f"重複艇番があるため加算を中止しました: {', '.join(dup_races)}")
+        else:
+            unapplied_tally, newly_added = tally_unapplied_races(normalized_race_df, applied_races)
+            if not newly_added:
+                st.info("新しく足し算できる未反映レースがありません。")
+            else:
+                updated_past = past_df.copy()
+                for col in ["1着回数", "2着回数", "3着回数", "出走回数"]:
+                    updated_past[col] = (
+                        pd.to_numeric(updated_past[col], errors="coerce").fillna(0).astype(int)
+                        + pd.to_numeric(unapplied_tally[col], errors="coerce").fillna(0).astype(int)
+                    )
+                st.session_state[past_state_key] = updated_past
+                save_past_df(updated_past, past_path)
+                applied_races.update(newly_added)
+                st.session_state[applied_races_key] = applied_races
+                st.success(f"{selected_venue} の過去データに **{', '.join(f'{r}R' for r in newly_added)}** を加算しました。")
+                st.rerun()
+
+
+st.divider()
+
+
+# =====================================================================
+# 4. 次のレースの入賞確率・3連単・大穴を予想する
+# =====================================================================
+finished_count = sum(
+    1
+    for _, row in normalized_race_df.iterrows()
+    if any(1 <= int(row[c]) <= 6 for c in ("1着", "2着", "3着"))
+)
+next_race_no = min(12, finished_count + 1)
+
+st.header(f"4️⃣ 次のレース（{next_race_no}R目安）入賞確率・3連単・大穴予想")
+
+prob_df = compute_probabilities(
+    past_df=past_df,
+    recent_tally_df=tally_df,
+    riders_df=riders_df,
+    selected_riders=selected_riders,
+    prior_weight=prior_weight,
+    recent_weight=recent_weight,
+    rider_weight=rider_weight,
+)
+
+st.subheader(f"📊 {selected_venue} {next_race_no}R目安 入賞確率")
+render_mobile_prob_table(prob_df)
+
+top_n_tri = 5
+main_tri_df, upset_tri_df = compute_trifecta_main_and_upset(
+    prob_df=prob_df,
+    top_n=top_n_tri,
+    upset_max_prob=upset_max_prob,
+)
+
+st.subheader(f"🎯 {selected_venue} 3連単 本命・上位候補（上位5点）")
+render_trifecta_table(main_tri_df.head(5), score_col="推定確率(%)")
+
+st.subheader(f"💥 {selected_venue} 3連単 大穴候補（上位5点）")
+render_trifecta_table(upset_tri_df.head(5), score_col="大穴スコア")
