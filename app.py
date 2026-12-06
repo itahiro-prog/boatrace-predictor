@@ -441,14 +441,8 @@ with st.expander("本日の1R〜12R 自動集計プレビューを見る", expan
     st.dataframe(tally_df, use_container_width=True, hide_index=True)
 
 
-# --- 誤タッチ防止用の確認スイッチ ---
-confirm_update = st.checkbox(
-    f"⚠️ {selected_venue} の過去データを更新する（誤操作防止のためチェック）",
-    value=False,
-    key=f"confirm_past_update_{selected_venue}",
-)
-
-act_col1, act_col2, act_col3, act_col4 = st.columns(4)
+# --- アクションボタン（日付付きCSV保存・過去データへ足し算・クリア） ---
+act_col1, act_col2, act_col3 = st.columns(3)
 
 with act_col1:
     if st.button("💾 日付付きCSV保存", use_container_width=True):
@@ -456,12 +450,7 @@ with act_col1:
         st.success(f"保存しました: `{saved_file}`")
 
 with act_col2:
-    if st.button(
-        "➕ 過去データに足し算",
-        type="primary",
-        use_container_width=True,
-        disabled=not confirm_update,
-    ):
+    if st.button("➕ 過去データに足し算", type="primary", use_container_width=True):
         if dup_races:
             st.error(
                 f"重複艇番があるため加算を中止しました: {', '.join(dup_races)}"
@@ -479,10 +468,25 @@ with act_col2:
             st.rerun()
 
 with act_col3:
+    if st.button("🔄 1R〜12R入力をクリア", use_container_width=True):
+        st.session_state[race_state_key] = default_race_df()
+        st.rerun()
+
+
+# --- 誤タップ防止：過去データを上書きする操作（初期状態は折りたたみ） ---
+with st.expander("⚠️ 上書き操作を開く（誤操作防止のため通常は閉じています）", expanded=False):
+    st.caption(
+        f"既存の `{past_path}` を消して、今回の1R〜12R集計だけで上書きします。"
+    )
+    confirm_overwrite = st.checkbox(
+        f"{selected_venue} の過去データを上書きすることに同意する",
+        value=False,
+        key=f"confirm_overwrite_{selected_venue}",
+    )
     if st.button(
         "📝 過去データを上書き",
         use_container_width=True,
-        disabled=not confirm_update,
+        disabled=not confirm_overwrite,
     ):
         if dup_races:
             st.error(
@@ -494,12 +498,7 @@ with act_col3:
             save_past_df(overwritten_past, past_path)
             st.success(f"{selected_venue} の過去データ（`{past_path}`）を今回の集計で上書きしました。")
             st.rerun()
-
-with act_col4:
-    if st.button("🔄 1R〜12R入力をクリア", use_container_width=True):
-        st.session_state[race_state_key] = default_race_df()
-        st.rerun()
-
+            
 st.divider()
 
 
