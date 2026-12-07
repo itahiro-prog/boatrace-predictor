@@ -90,18 +90,6 @@ VENUES = [
     "浜名湖",
     "平和島",
     "鳴門",
-    "桐生",
-    "戸田",
-    "江戸川",
-    "多摩川",
-    "三国",
-    "尼崎",
-    "児島",
-    "宮島",
-    "徳山",
-    "下関",
-    "芦屋",
-    "福岡",
 ]
 
 BOATS = [f"{i}号艇" for i in range(1, 7)]
@@ -1130,7 +1118,11 @@ if st.button("🔄 1R〜12R入力をクリア", use_container_width=True):
     st.session_state[applied_races_key] = set()
     st.rerun()
 
-with st.expander("結果CSVの読込・DL／過去データへの足し算", expanded=False):
+confirm_key = f"confirm_past_action_{selected_venue}"
+with st.expander(
+    "結果CSVの読込・DL／過去データへの足し算",
+    expanded=bool(st.session_state.get(confirm_key, False)),
+):
     uploaded_race_csv = st.file_uploader(
         "1R〜12R結果CSVをアップロード（レース,1着,2着,3着）",
         type=["csv"],
@@ -1156,7 +1148,7 @@ with st.expander("結果CSVの読込・DL／過去データへの足し算", exp
     confirm_past_action = st.checkbox(
         f"{selected_venue} の過去データに未反映レースを足し算することに同意する",
         value=False,
-        key=f"confirm_past_action_{selected_venue}",
+        key=confirm_key,
     )
     if st.button(
         "➕ 過去データに足し算（未反映レースのみ）",
@@ -1181,6 +1173,7 @@ with st.expander("結果CSVの読込・DL／過去データへの足し算", exp
                 save_past_df(updated_past, past_path)
                 applied_races.update(newly_added)
                 st.session_state[applied_races_key] = applied_races
+                st.session_state[confirm_key] = False
                 st.success(f"{selected_venue} の過去データに **{', '.join(f'{r}R' for r in newly_added)}** を加算しました。")
                 st.rerun()
 
