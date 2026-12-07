@@ -52,7 +52,6 @@ st.markdown(
 
 VENUES_DIR = Path("venues")
 RESULTS_DIR = Path("results")
-RIDERS_CSV_PATH = Path("riders_past.csv")
 VENUES_DIR.mkdir(parents=True, exist_ok=True)
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -74,8 +73,17 @@ VENUES = [
 BOATS = [f"{i}号艇" for i in range(1, 7)]
 PAST_COLS = ["艇番", "1着回数", "2着回数", "3着回数", "出走回数"]
 RACE_COLS = ["レース", "1着", "2着", "3着"]
-RIDER_COLS = ["選手名", "出走回数", "1着回数", "2着回数", "3着回数"]
-LINEUP_WIDE_COLS = ["レース"] + [f"{b}号艇" for b in range(1, 7)]
+RANK_OPTIONS = ["未設定", "A1", "A2", "B1", "B2"]
+RANK_WIDE_COLS = ["レース"] + [f"{b}号艇" for b in range(1, 7)]
+
+# 級別ランクごとの基準補正倍率（B1を1.00基準に設定）
+RANK_BASE_MULTIPLIERS: dict[str, tuple[float, float, float]] = {
+    "未設定": (1.00, 1.00, 1.00),
+    "A1": (1.45, 1.30, 1.18),
+    "A2": (1.20, 1.15, 1.10),
+    "B1": (1.00, 1.00, 1.00),
+    "B2": (0.62, 0.72, 0.82),
+}
 
 
 def default_past_df() -> pd.DataFrame:
@@ -93,18 +101,14 @@ def default_race_df() -> pd.DataFrame:
     )
 
 
-def default_riders_df() -> pd.DataFrame:
-    return pd.DataFrame(columns=RIDER_COLS)
-
-
-def create_lineup_template_df() -> pd.DataFrame:
+def create_rank_template_df() -> pd.DataFrame:
     rows = []
     for r in range(1, 13):
         row = {"レース": f"{r}R"}
         for b in range(1, 7):
-            row[f"{b}号艇"] = ""
+            row[f"{b}号艇"] = "未設定"
         rows.append(row)
-    return pd.DataFrame(rows, columns=LINEUP_WIDE_COLS)
+    return pd.DataFrame(rows, columns=RANK_WIDE_COLS)
 
 
 def normalize_past_df(df: pd.DataFrame) -> pd.DataFrame:
@@ -177,31 +181,20 @@ def normalize_race_df(df: pd.DataFrame) -> pd.DataFrame:
             base.loc[r - 1, ["1着", "2着", "3着"]] = vals
     return base
 
+def normalize_rank_value(raw_val) -> str:
+    s = str(raw_val).strip().upper()
+    s = s.translate(str.maketrans("ＡＢ１２", "AB12")).replace("級", "")
+    if s in ("A1", "A2", "B1", "B2"):
+        return s
+    return "未設定"
 
-def normalize_riders_df(df: pd.DataFrame) -> pd.DataFrame:
-    if df is None or df.empty:
-        return default_riders_df()
 
-    out = df.copy()
-    for col in RIDER_COLS:
-        if col not in out.columns:
-            out[col] = "" if col == "選手名" else 0
-
-    out["選手名"] = out["選手名"].astype(str).str.strip()
-    out = out[out["選手名"] != ""]
-    for col in ["出走回数", "1着回数", "2着回数", "3着回数"]:
-        out[col] = (
-            pd.to_numeric(out[col], errors="coerce").fillna(0).clip(lower=0).astype(int)
-        )
-    out = out.drop_duplicates(subset=["選手名"], keep="last").reset_index(drop=True)
-    return out[RIDER_COLS]
-
-def normalize_lineup_df(df: pd.DataFrame) -> pd.DataFrame:
+def normalize_rank_df(df: pd.DataFrame) -> pd.DataFrame:
     grid: dict[str, dict[str, str]] = {
-        f"{r}R": {f"{b}号艇": "" for b in range(1, 7)} for r in range(1, 13)
+        f"{r}R": {f"{b}号艇": "未設定" for b in range(1, 7)} for r in range(1, 13)
     }
     if df is None or df.empty:
-        return create_lineup_template_df()
+        return create_rank_template_df()
 
     work = df.copy()
     work.columns = [str(c).strip() for c in work.columns]
@@ -214,46 +207,33 @@ def normalize_lineup_df(df: pd.DataFrame) -> pd.DataFrame:
             return f"{int(s[:-1])}R"
         return ""
 
-    if {"艇番", "選手名"}.issubset(set(work.columns)):
-        for _, row in work.iterrows():
-            r_label = norm_race_label(row.get("レース", ""))
-            b_raw = str(row.get("艇番", "")).replace("号艇", "").strip()
-            name = str(row.get("選手名", "")).strip()
-            if name in ("nan", "None", "0"):
-                name = ""
-            if r_label in grid and b_raw in {"1", "2", "3", "4", "5", "6"}:
-                grid[r_label][f"{b_raw}号艇"] = name
-    else:
-        for idx, row in work.iterrows():
-            r_label = norm_race_label(row.get("レース", ""))
-            if not r_label and idx < 12:
-                r_label = f"{idx + 1}R"
-            if r_label not in grid:
-                continue
-            for b in range(1, 7):
-                col = f"{b}号艇"
-                if col in work.columns:
-                    val = str(row.get(col, "")).strip()
-                    if val in ("nan", "None", "0"):
-                        val = ""
-                    grid[r_label][col] = val
+    for idx, row in work.iterrows():
+        r_label = norm_race_label(row.get("レース", ""))
+        if not r_label and idx < 12:
+            r_label = f"{idx + 1}R"
+        if r_label not in grid:
+            continue
+        for b in range(1, 7):
+            col = f"{b}号艇"
+            if col in work.columns:
+                grid[r_label][col] = normalize_rank_value(row.get(col, "未設定"))
 
     return pd.DataFrame(
         [{"レース": f"{r}R", **grid[f"{r}R"]} for r in range(1, 13)],
-        columns=LINEUP_WIDE_COLS,
+        columns=RANK_WIDE_COLS,
     )
 
 
-def match_rider_name(typed_text: str, rider_names: list[str]) -> str:
-    q = str(typed_text).strip()
-    if not q:
-        return "（未選択 / 平均）"
-    if q in rider_names:
-        return q
-    for name in rider_names:
-        if q in name:
-            return name
-    return "（未選択 / 平均）"
+def parse_direct_ranks(raw_text: str) -> list[str] | None:
+    s = str(raw_text).strip().upper()
+    if s == "":
+        return ["未設定"] * 6
+    s = s.translate(str.maketrans("ＡＢ１２、，／/-", "AB12      "))
+    s = s.replace("級", "")
+    tokens = re.findall(r"(?:A1|A2|B1|B2|0|未設定)", s)
+    if len(tokens) != 6:
+        return None
+    return ["未設定" if t in ("0", "未設定") else t for t in tokens]
 
 
 def read_csv_auto_encoding(source) -> pd.DataFrame:
@@ -277,15 +257,6 @@ def load_or_create_venue_past_df(venue: str) -> tuple[pd.DataFrame, Path]:
     return loaded, csv_path
 
 
-def load_or_create_riders_df() -> tuple[pd.DataFrame, Path]:
-    if RIDERS_CSV_PATH.exists():
-        loaded = normalize_riders_df(read_csv_auto_encoding(RIDERS_CSV_PATH))
-    else:
-        loaded = default_riders_df()
-        loaded.to_csv(RIDERS_CSV_PATH, index=False, encoding="utf-8-sig")
-    return loaded, RIDERS_CSV_PATH
-
-
 def save_past_df(df: pd.DataFrame, csv_path: Path) -> None:
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     normalize_past_df(df).to_csv(csv_path, index=False, encoding="utf-8-sig")
@@ -296,11 +267,6 @@ def save_race_df(df: pd.DataFrame, venue: str, target_date: date) -> Path:
     out_path = RESULTS_DIR / f"{venue}_{target_date.isoformat()}.csv"
     normalize_race_df(df).to_csv(out_path, index=False, encoding="utf-8-sig")
     return out_path
-
-
-def save_riders_df(df: pd.DataFrame, csv_path: Path = RIDERS_CSV_PATH) -> None:
-    csv_path.parent.mkdir(parents=True, exist_ok=True)
-    normalize_riders_df(df).to_csv(csv_path, index=False, encoding="utf-8-sig")
 
 
 def df_to_csv_bytes(df: pd.DataFrame) -> bytes:
@@ -461,57 +427,25 @@ def tally_unapplied_races(
     return tally_race_df(pd.DataFrame(target_rows)), newly_applied
 
 
-def compute_rider_multipliers(
-    riders_df: pd.DataFrame,
-    selected_riders: dict[int, str],
-    rider_weight: float = 1.0,
-    smooth_runs: float = 10.0,
+def compute_rank_multipliers(
+    selected_ranks: dict[int, str],
+    rank_weight: float = 1.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     mult_1st = np.ones(6, dtype=float)
     mult_2nd = np.ones(6, dtype=float)
     mult_3rd = np.ones(6, dtype=float)
 
-    norm_r = normalize_riders_df(riders_df)
-    if norm_r.empty or rider_weight <= 0.0:
+    eff = float(rank_weight)
+    if eff <= 0.0:
         return mult_1st, mult_2nd, mult_3rd
-
-    tot_runs = float(norm_r["出走回数"].sum())
-    if tot_runs <= 0.0:
-        return mult_1st, mult_2nd, mult_3rd
-
-    avg_r1 = max(0.01, float(norm_r["1着回数"].sum()) / tot_runs)
-    avg_r2 = max(0.01, float(norm_r["2着回数"].sum()) / tot_runs)
-    avg_r3 = max(0.01, float(norm_r["3着回数"].sum()) / tot_runs)
-
-    lookup = {
-        row["選手名"]: (
-            float(row["出走回数"]),
-            float(row["1着回数"]),
-            float(row["2着回数"]),
-            float(row["3着回数"]),
-        )
-        for _, row in norm_r.iterrows()
-    }
 
     for boat_no in range(1, 7):
         idx = boat_no - 1
-        rider_name = str(selected_riders.get(boat_no, "")).strip()
-        if not rider_name or rider_name == "（未選択 / 平均）" or rider_name not in lookup:
-            continue
-
-        runs, w1, w2, w3 = lookup[rider_name]
-        denom = runs + smooth_runs
-        if denom <= 0.0:
-            continue
-
-        est_r1 = (w1 + smooth_runs * avg_r1) / denom
-        est_r2 = (w2 + smooth_runs * avg_r2) / denom
-        est_r3 = (w3 + smooth_runs * avg_r3) / denom
-
-        eff = float(rider_weight)
-        mult_1st[idx] = np.clip(1.0 + (est_r1 / avg_r1 - 1.0) * eff, 0.5, 1.8)
-        mult_2nd[idx] = np.clip(1.0 + (est_r2 / avg_r2 - 1.0) * eff, 0.5, 1.8)
-        mult_3rd[idx] = np.clip(1.0 + (est_r3 / avg_r3 - 1.0) * eff, 0.5, 1.8)
+        rank_str = normalize_rank_value(selected_ranks.get(boat_no, "未設定"))
+        b1, b2, b3 = RANK_BASE_MULTIPLIERS.get(rank_str, (1.0, 1.0, 1.0))
+        mult_1st[idx] = np.clip(1.0 + (b1 - 1.0) * eff, 0.4, 2.0)
+        mult_2nd[idx] = np.clip(1.0 + (b2 - 1.0) * eff, 0.4, 2.0)
+        mult_3rd[idx] = np.clip(1.0 + (b3 - 1.0) * eff, 0.4, 2.0)
 
     return mult_1st, mult_2nd, mult_3rd
 
@@ -519,11 +453,10 @@ def compute_rider_multipliers(
 def compute_probabilities(
     past_df: pd.DataFrame,
     recent_tally_df: pd.DataFrame | None = None,
-    riders_df: pd.DataFrame | None = None,
-    selected_riders: dict[int, str] | None = None,
+    selected_ranks: dict[int, str] | None = None,
     prior_weight: float = 5.0,
     recent_weight: float = 1.5,
-    rider_weight: float = 1.0,
+    rank_weight: float = 1.0,
 ) -> pd.DataFrame:
     norm = normalize_past_df(past_df).astype({"艇番": str})
     for c in ["1着回数", "2着回数", "3着回数", "出走回数"]:
@@ -541,10 +474,9 @@ def compute_probabilities(
     base_2nd = np.array([0.22, 0.22, 0.18, 0.15, 0.13, 0.10])
     base_3rd = np.array([0.14, 0.18, 0.20, 0.18, 0.16, 0.14])
 
-    m1, m2, m3 = compute_rider_multipliers(
-        riders_df=riders_df if riders_df is not None else default_riders_df(),
-        selected_riders=selected_riders if selected_riders is not None else {},
-        rider_weight=rider_weight,
+    m1, m2, m3 = compute_rank_multipliers(
+        selected_ranks=selected_ranks if selected_ranks is not None else {},
+        rank_weight=rank_weight,
     )
 
     p1_raw = np.zeros(6, dtype=float)
@@ -746,7 +678,7 @@ with st.sidebar:
     st.header("⚙️ 予想パラメータ調整")
     prior_weight = st.slider("過去データの事前重み", min_value=0.0, max_value=30.0, value=5.0, step=1.0)
     recent_weight = st.slider("本日結果の重み", min_value=0.0, max_value=5.0, value=1.5, step=0.5)
-    rider_weight = st.slider("出走選手戦績の反映度", min_value=0.0, max_value=2.0, value=1.0, step=0.2)
+    rank_weight = st.slider("級別ランク（A1〜B2）の反映度", min_value=0.0, max_value=2.0, value=1.0, step=0.2)
     upset_max_prob = st.slider("大穴候補の確率上限(%)", min_value=0.5, max_value=5.0, value=2.0, step=0.5)
 
 
@@ -764,7 +696,7 @@ selected_date = st.date_input("対象日", value=date.today(), key="top_date_inp
 past_state_key = f"past_df_{selected_venue}"
 race_state_key = f"race_df_{selected_venue}_{selected_date.isoformat()}"
 applied_races_key = f"applied_races_{selected_venue}_{selected_date.isoformat()}"
-lineup_state_key = f"lineup_df_{selected_venue}_{selected_date.isoformat()}"
+rank_state_key = f"rank_df_{selected_venue}_{selected_date.isoformat()}"
 
 if past_state_key not in st.session_state:
     loaded_past, past_path = load_or_create_venue_past_df(selected_venue)
@@ -783,20 +715,12 @@ if race_state_key not in st.session_state:
 if applied_races_key not in st.session_state:
     st.session_state[applied_races_key] = set()
 
-if lineup_state_key not in st.session_state:
-    st.session_state[lineup_state_key] = create_lineup_template_df()
-
-if "riders_df" not in st.session_state:
-    loaded_riders, riders_path = load_or_create_riders_df()
-    st.session_state["riders_df"] = loaded_riders
-else:
-    _, riders_path = load_or_create_riders_df()
-    st.session_state["riders_df"] = normalize_riders_df(st.session_state["riders_df"])
+if rank_state_key not in st.session_state:
+    st.session_state[rank_state_key] = create_rank_template_df()
 
 past_df = st.session_state[past_state_key]
 applied_races: set[int] = st.session_state[applied_races_key]
-lineup_df = normalize_lineup_df(st.session_state[lineup_state_key])
-riders_df = st.session_state["riders_df"]
+rank_df = normalize_rank_df(st.session_state[rank_state_key])
 
 venue_feat = summarize_venue_feature(past_df)
 st.info(
@@ -845,156 +769,149 @@ st.divider()
 
 
 # =====================================================================
-# 2. 出走選手を割り当てる（1R〜12R一括対応・エラー回避版）
+# 2. 各艇の選手ランク（級別: A1 / A2 / B1 / B2）を設定する
 # =====================================================================
-st.header("2️⃣ 出走選手を割り当てる（1R〜12R一括対応）")
+st.header("2️⃣ 各艇の選手ランク（級別）を設定する")
 
-selected_riders: dict[int, str] = {}
-rider_names_sorted = sorted(riders_df["選手名"].unique().tolist())
-rider_options = ["（未選択 / 平均）"] + rider_names_sorted
+selected_ranks: dict[int, str] = {}
 
 target_race_no = st.selectbox(
     "予想・表示するレース（1R〜12R）",
     options=list(range(1, 13)),
     format_func=lambda r: f"{r}R",
     index=0,
-    key=f"target_lineup_race_{selected_venue}_{selected_date.isoformat()}",
+    key=f"target_rank_race_{selected_venue}_{selected_date.isoformat()}",
 )
 target_race_label = f"{target_race_no}R"
-race_row = lineup_df[lineup_df["レース"] == target_race_label].iloc[0]
 
 for r_num in range(1, 13):
     r_lbl = f"{r_num}R"
-    r_row = lineup_df[lineup_df["レース"] == r_lbl].iloc[0]
+    r_row = rank_df[rank_df["レース"] == r_lbl].iloc[0]
     for b_num in range(1, 7):
-        assigned_key = f"rider_assigned_{selected_venue}_{selected_date.isoformat()}_{r_num}_{b_num}"
-        if assigned_key not in st.session_state:
-            csv_name = str(r_row.get(f"{b_num}号艇", "")).strip()
-            st.session_state[assigned_key] = (
-                csv_name if (csv_name and csv_name in rider_options) else "（未選択 / 平均）"
-            )
+        r_key = f"boat_rank_{selected_venue}_{selected_date.isoformat()}_{r_num}_{b_num}"
+        if r_key not in st.session_state:
+            st.session_state[r_key] = normalize_rank_value(r_row.get(f"{b_num}号艇", "未設定"))
 
-st.subheader(f"🚤 {target_race_label} の出走選手（1〜6号艇）")
+st.subheader(f"🏅 {target_race_label} の選手ランク（1〜6号艇）")
 
-rider_assign_mode = st.radio(
-    "選手割り当て方法",
-    options=["セレクト選択", "直接入力（確定ボタン式・IME安定）"],
+rank_input_mode = st.radio(
+    "ランク入力方法",
+    options=["セレクト選択（A1/A2/B1/B2）", "6艇まとめて直接入力（例: A1 B1 A2 B1 B2 A1）"],
     horizontal=False,
-    key="rider_assign_mode_v2",
+    key="rank_input_mode_v1",
 )
 
-if rider_assign_mode == "セレクト選択":
+if rank_input_mode == "セレクト選択（A1/A2/B1/B2）":
     for boat_no in range(1, 7):
-        assigned_key = f"rider_assigned_{selected_venue}_{selected_date.isoformat()}_{target_race_no}_{boat_no}"
-        cur_val = st.session_state.get(assigned_key, "（未選択 / 平均）")
-        if cur_val not in rider_options:
-            cur_val = "（未選択 / 平均）"
-        idx = rider_options.index(cur_val)
-        picked = st.selectbox(
-            f"{target_race_label} {boat_no}号艇 出走選手",
-            options=rider_options,
+        r_key = f"boat_rank_{selected_venue}_{selected_date.isoformat()}_{target_race_no}_{boat_no}"
+        cur_rank = normalize_rank_value(st.session_state.get(r_key, "未設定"))
+        idx = RANK_OPTIONS.index(cur_rank)
+        picked_rank = st.selectbox(
+            f"{target_race_label} {boat_no}号艇 ランク",
+            options=RANK_OPTIONS,
             index=idx,
-            key=f"rider_sel_{selected_venue}_{selected_date.isoformat()}_{target_race_no}_{boat_no}_{idx}",
+            key=f"rank_sel_{selected_venue}_{selected_date.isoformat()}_{target_race_no}_{boat_no}_{idx}",
         )
-        st.session_state[assigned_key] = picked
-        selected_riders[boat_no] = picked
+        st.session_state[r_key] = picked_rank
+        selected_ranks[boat_no] = picked_rank
 else:
-    with st.form(key=f"rider_direct_form_{selected_venue}_{selected_date.isoformat()}_{target_race_no}"):
-        st.caption(
-            f"{target_race_label} の6艇分を入力してから「✅ {target_race_label} の選手を反映」を押してください。"
-        )
-        direct_inputs: dict[int, str] = {}
-        for boat_no in range(1, 7):
-            assigned_key = f"rider_assigned_{selected_venue}_{selected_date.isoformat()}_{target_race_no}_{boat_no}"
-            current_val = st.session_state.get(assigned_key, "（未選択 / 平均）")
-            init_text = "" if current_val == "（未選択 / 平均）" else current_val
-            direct_inputs[boat_no] = st.text_input(
-                f"{target_race_label} {boat_no}号艇 選手名（直接入力）",
-                value=init_text,
-                placeholder="例: 山田",
-                key=f"rider_txt_{selected_venue}_{selected_date.isoformat()}_{target_race_no}_{boat_no}",
+    with st.form(key=f"rank_direct_form_{selected_venue}_{selected_date.isoformat()}_{target_race_no}"):
+        cur_list = [
+            st.session_state.get(
+                f"boat_rank_{selected_venue}_{selected_date.isoformat()}_{target_race_no}_{b}",
+                "未設定",
             )
-
-        submitted_riders = st.form_submit_button(
-            f"✅ {target_race_label} の選手を反映", use_container_width=True
+            for b in range(1, 7)
+        ]
+        init_line = "" if all(x == "未設定" for x in cur_list) else " ".join(cur_list)
+        typed_ranks = st.text_input(
+            f"{target_race_label} 1〜6号艇のランク（スペース区切りで6艇分）",
+            value=init_line,
+            placeholder="例: A1 B1 A2 B1 B2 A1",
+            key=f"rank_txt_{selected_venue}_{selected_date.isoformat()}_{target_race_no}",
         )
-        if submitted_riders:
-            for boat_no in range(1, 7):
-                assigned_key = f"rider_assigned_{selected_venue}_{selected_date.isoformat()}_{target_race_no}_{boat_no}"
-                st.session_state[assigned_key] = match_rider_name(
-                    direct_inputs[boat_no], rider_names_sorted
-                )
-            st.rerun()
+        submitted_ranks = st.form_submit_button(
+            f"✅ {target_race_label} のランクを反映", use_container_width=True
+        )
+        if submitted_ranks:
+            parsed_list = parse_direct_ranks(typed_ranks)
+            if parsed_list is None:
+                st.error("⚠️ A1・A2・B1・B2（未設定は 0）を6艇分スペース区切りで入力してください。")
+            else:
+                for boat_no in range(1, 7):
+                    r_key = f"boat_rank_{selected_venue}_{selected_date.isoformat()}_{target_race_no}_{boat_no}"
+                    st.session_state[r_key] = parsed_list[boat_no - 1]
+                st.rerun()
 
     for boat_no in range(1, 7):
-        assigned_key = f"rider_assigned_{selected_venue}_{selected_date.isoformat()}_{target_race_no}_{boat_no}"
-        selected_riders[boat_no] = st.session_state.get(assigned_key, "（未選択 / 平均）")
+        r_key = f"boat_rank_{selected_venue}_{selected_date.isoformat()}_{target_race_no}_{boat_no}"
+        selected_ranks[boat_no] = normalize_rank_value(st.session_state.get(r_key, "未設定"))
 
-with st.expander("📋 1R〜12R 出走選手の一括編集・CSV読込", expanded=False):
-    st.caption("1R〜12Rの全出走表をまとめて編集し、「💾 1R〜12Rを一括保存」で反映できます。")
-    with st.form(key=f"bulk_lineup_form_{selected_venue}_{selected_date.isoformat()}"):
-        edited_lineup_df = st.data_editor(
-            lineup_df,
+if st.button(f"🔄 {target_race_label} のランクを未設定に戻す", use_container_width=True):
+    for boat_no in range(1, 7):
+        r_key = f"boat_rank_{selected_venue}_{selected_date.isoformat()}_{target_race_no}_{boat_no}"
+        st.session_state[r_key] = "未設定"
+    st.rerun()
+
+with st.expander("📋 1R〜12R ランクの一括編集・CSV読込", expanded=False):
+    current_grid_rows = []
+    for r_num in range(1, 13):
+        row_dict = {"レース": f"{r_num}R"}
+        for b_num in range(1, 7):
+            r_key = f"boat_rank_{selected_venue}_{selected_date.isoformat()}_{r_num}_{b_num}"
+            row_dict[f"{b_num}号艇"] = normalize_rank_value(st.session_state.get(r_key, "未設定"))
+        current_grid_rows.append(row_dict)
+    grid_df = pd.DataFrame(current_grid_rows, columns=RANK_WIDE_COLS)
+
+    with st.form(key=f"bulk_rank_form_{selected_venue}_{selected_date.isoformat()}"):
+        edited_rank_df = st.data_editor(
+            grid_df,
             use_container_width=True,
             hide_index=True,
             num_rows="fixed",
-            key=f"lineup_editor_{selected_venue}_{selected_date.isoformat()}",
+            column_config={
+                f"{b}号艇": st.column_config.SelectboxColumn(
+                    f"{b}号艇", options=RANK_OPTIONS, required=True
+                )
+                for b in range(1, 7)
+            },
+            key=f"rank_editor_{selected_venue}_{selected_date.isoformat()}",
         )
-        bulk_save_clicked = st.form_submit_button("💾 1R〜12Rを一括保存", use_container_width=True)
-        if bulk_save_clicked:
-            normalized_bulk = normalize_lineup_df(edited_lineup_df)
-            st.session_state[lineup_state_key] = normalized_bulk
+        bulk_rank_clicked = st.form_submit_button("💾 1R〜12Rのランクを一括保存", use_container_width=True)
+        if bulk_rank_clicked:
+            normalized_bulk_rank = normalize_rank_df(edited_rank_df)
+            st.session_state[rank_state_key] = normalized_bulk_rank
             for r_num in range(1, 13):
-                r_lbl = f"{r_num}R"
-                r_row = normalized_bulk[normalized_bulk["レース"] == r_lbl].iloc[0]
+                r_row = normalized_bulk_rank[normalized_bulk_rank["レース"] == f"{r_num}R"].iloc[0]
                 for b_num in range(1, 7):
-                    c_name = str(r_row.get(f"{b_num}号艇", "")).strip()
-                    assigned_key = f"rider_assigned_{selected_venue}_{selected_date.isoformat()}_{r_num}_{b_num}"
-                    st.session_state[assigned_key] = (
-                        c_name if (c_name and c_name in rider_options) else "（未選択 / 平均）"
-                    )
-            st.success("1R〜12Rの出走選手を一括保存・反映しました。")
+                    r_key = f"boat_rank_{selected_venue}_{selected_date.isoformat()}_{r_num}_{b_num}"
+                    st.session_state[r_key] = normalize_rank_value(r_row.get(f"{b_num}号艇", "未設定"))
+            st.success("1R〜12Rの選手ランクを一括反映しました。")
             st.rerun()
 
     st.divider()
     st.download_button(
-        label="📄 1R〜12R 出走選手ひな形CSVをダウンロード",
-        data=df_to_csv_bytes(create_lineup_template_df()),
-        file_name=f"lineup_template_{selected_venue}_{selected_date.isoformat()}.csv",
+        label="📄 1R〜12R ランクひな形CSVをダウンロード",
+        data=df_to_csv_bytes(create_rank_template_df()),
+        file_name=f"rank_template_{selected_venue}_{selected_date.isoformat()}.csv",
         mime="text/csv",
         use_container_width=True,
-        key=f"dl_lineup_template_{selected_venue}_{selected_date.isoformat()}",
+        key=f"dl_rank_template_{selected_venue}_{selected_date.isoformat()}",
     )
-    uploaded_lineup_csv = st.file_uploader(
-        "1R〜12R出走選手CSVをアップロード（レース,1号艇〜6号艇 / 縦持ち対応）",
+    uploaded_rank_csv = st.file_uploader(
+        "1R〜12RランクCSVをアップロード（レース,1号艇〜6号艇）",
         type=["csv"],
-        key=f"upload_lineup_{selected_venue}_{selected_date.isoformat()}",
+        key=f"upload_rank_{selected_venue}_{selected_date.isoformat()}",
     )
-    if uploaded_lineup_csv is not None:
-        parsed_lineup = normalize_lineup_df(read_csv_auto_encoding(uploaded_lineup_csv))
-        st.session_state[lineup_state_key] = parsed_lineup
+    if uploaded_rank_csv is not None:
+        parsed_rank_df = normalize_rank_df(read_csv_auto_encoding(uploaded_rank_csv))
+        st.session_state[rank_state_key] = parsed_rank_df
         for r_num in range(1, 13):
-            r_lbl = f"{r_num}R"
-            r_row = parsed_lineup[parsed_lineup["レース"] == r_lbl].iloc[0]
+            r_row = parsed_rank_df[parsed_rank_df["レース"] == f"{r_num}R"].iloc[0]
             for b_num in range(1, 7):
-                c_name = str(r_row.get(f"{b_num}号艇", "")).strip()
-                assigned_key = f"rider_assigned_{selected_venue}_{selected_date.isoformat()}_{r_num}_{b_num}"
-                st.session_state[assigned_key] = (
-                    c_name if (c_name and c_name in rider_options) else "（未選択 / 平均）"
-                )
-        st.success("1R〜12Rの出走選手CSVを一括読み込み・反映しました。")
-        st.rerun()
-
-    uploaded_riders_csv = st.file_uploader(
-        "選手戦績CSVをアップロード（選手名,出走回数,1着回数,2着回数,3着回数）",
-        type=["csv"],
-        key="upload_riders_past_csv",
-    )
-    if uploaded_riders_csv is not None:
-        parsed_riders = normalize_riders_df(read_csv_auto_encoding(uploaded_riders_csv))
-        st.session_state["riders_df"] = parsed_riders
-        save_riders_df(parsed_riders, riders_path)
-        st.success(f"選手戦績CSV（{len(parsed_riders)}名）を読み込み、保存しました。")
+                r_key = f"boat_rank_{selected_venue}_{selected_date.isoformat()}_{r_num}_{b_num}"
+                st.session_state[r_key] = normalize_rank_value(r_row.get(f"{b_num}号艇", "未設定"))
+        st.success("1R〜12RのランクCSVを読み込み・反映しました。")
         st.rerun()
 
 
@@ -1170,11 +1087,10 @@ st.header(f"4️⃣ 次のレース（{next_race_no}R目安）入賞確率・3�
 prob_df = compute_probabilities(
     past_df=past_df,
     recent_tally_df=tally_df,
-    riders_df=riders_df,
-    selected_riders=selected_riders,
+    selected_ranks=selected_ranks,
     prior_weight=prior_weight,
     recent_weight=recent_weight,
-    rider_weight=rider_weight,
+    rank_weight=rank_weight,
 )
 
 st.subheader(f"📊 {selected_venue} {next_race_no}R目安 入賞確率")
