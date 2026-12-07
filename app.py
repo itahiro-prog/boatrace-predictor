@@ -1120,6 +1120,12 @@ if st.button("🔄 1R〜12R入力をクリア", use_container_width=True):
 
 confirm_key = f"confirm_past_action_{selected_venue}"
 confirm_cb_key = f"confirm_past_cb_{selected_venue}"
+reset_confirm_key = f"reset_confirm_{selected_venue}"
+
+if st.session_state.get(reset_confirm_key, False):
+    st.session_state[confirm_cb_key] = False
+    st.session_state[confirm_key] = False
+    st.session_state[reset_confirm_key] = False
 
 with st.expander(
     "結果CSVの読込・DL／過去データへの足し算",
@@ -1177,8 +1183,7 @@ with st.expander(
                 save_past_df(updated_past, past_path)
                 applied_races.update(newly_added)
                 st.session_state[applied_races_key] = applied_races
-                st.session_state[confirm_key] = False
-                st.session_state[confirm_cb_key] = False
+                st.session_state[reset_confirm_key] = True
                 st.success(f"{selected_venue} の過去データに **{', '.join(f'{r}R' for r in newly_added)}** を加算しました。")
                 st.rerun()
 
