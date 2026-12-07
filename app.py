@@ -925,75 +925,36 @@ st.header("3️⃣ 結果が出ているレースの着順を入力する")
 if applied_races:
     st.caption(f"過去データへ加算済みレース: {', '.join(f'{r}R' for r in sorted(applied_races))}")
 
-input_mode = st.radio(
-    "着順入力方法",
-    options=["選択式（0〜6）", "直接入力（例: 123 / 1-2-3）"],
-    horizontal=False,
-    key="race_input_mode_v2",
-)
-
 current_race_df = normalize_race_df(st.session_state[race_state_key]).copy()
-choices = [0, 1, 2, 3, 4, 5, 6]
 parse_errors: list[str] = []
 
-if input_mode == "選択式（0〜6）":
-    for idx in range(12):
-        race_label = f"{idx + 1}R"
-        r_col1, r_col2, r_col3, r_col4 = st.columns([0.75, 1.0, 1.0, 1.0])
-        with r_col1:
-            st.markdown(f"**{race_label}**")
-        with r_col2:
-            v1 = st.selectbox(
-                f"{race_label} 1着",
-                options=choices,
-                index=choices.index(int(current_race_df.loc[idx, "1着"])),
-                key=f"sel_v2_{selected_venue}_{selected_date.isoformat()}_{idx}_1st",
-                label_visibility="collapsed",
-            )
-        with r_col3:
-            v2 = st.selectbox(
-                f"{race_label} 2着",
-                options=choices,
-                index=choices.index(int(current_race_df.loc[idx, "2着"])),
-                key=f"sel_v2_{selected_venue}_{selected_date.isoformat()}_{idx}_2nd",
-                label_visibility="collapsed",
-            )
-        with r_col4:
-            v3 = st.selectbox(
-                f"{race_label} 3着",
-                options=choices,
-                index=choices.index(int(current_race_df.loc[idx, "3着"])),
-                key=f"sel_v2_{selected_venue}_{selected_date.isoformat()}_{idx}_3rd",
-                label_visibility="collapsed",
-            )
-        current_race_df.loc[idx, ["1着", "2着", "3着"]] = [v1, v2, v3]
-else:
-    for idx in range(12):
-        race_label = f"{idx + 1}R"
-        b1, b2, b3 = (
-            int(current_race_df.loc[idx, "1着"]),
-            int(current_race_df.loc[idx, "2着"]),
-            int(current_race_df.loc[idx, "3着"]),
+for idx in range(12):
+    race_label = f"{idx + 1}R"
+    b1, b2, b3 = (
+        int(current_race_df.loc[idx, "1着"]),
+        int(current_race_df.loc[idx, "2着"]),
+        int(current_race_df.loc[idx, "3着"]),
+    )
+    default_str = "" if (b1 == 0 and b2 == 0 and b3 == 0) else f"{b1}-{b2}-{b3}"
+    d_col1, d_col2 = st.columns([0.7, 2.3])
+    with d_col1:
+        st.markdown(f"**{race_label}**")
+    with d_col2:
+        typed = st.text_input(
+            f"{race_label} 着順入力",
+            value=default_str,
+            placeholder="例: 123 または 1-2-3",
+            key=f"dir_v2_{selected_venue}_{selected_date.isoformat()}_{idx}",
+            label_visibility="collapsed",
         )
-        default_str = "" if (b1 == 0 and b2 == 0 and b3 == 0) else f"{b1}-{b2}-{b3}"
-        d_col1, d_col2 = st.columns([0.7, 2.3])
-        with d_col1:
-            st.markdown(f"**{race_label}**")
-        with d_col2:
-            typed = st.text_input(
-                f"{race_label} 着順入力",
-                value=default_str,
-                placeholder="例: 123 または 1-2-3",
-                key=f"dir_v2_{selected_venue}_{selected_date.isoformat()}_{idx}",
-                label_visibility="collapsed",
-            )
-        parsed = parse_direct_top3(typed)
-        if parsed is None:
-            parse_errors.append(race_label)
-        else:
-            current_race_df.loc[idx, ["1着", "2着", "3着"]] = [parsed[0], parsed[1], parsed[2]]
+    parsed = parse_direct_top3(typed)
+    if parsed is None:
+        parse_errors.append(race_label)
+    else:
+        current_race_df.loc[idx, ["1着", "2着", "3着"]] = [parsed[0], parsed[1], parsed[2]]
 
 normalized_race_df = normalize_race_df(current_race_df)
+
 st.session_state[race_state_key] = normalized_race_df
 
 if parse_errors:
