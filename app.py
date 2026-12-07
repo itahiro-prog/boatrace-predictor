@@ -2,7 +2,6 @@ from datetime import date
 from io import BytesIO, StringIO
 from pathlib import Path
 import re
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -12,9 +11,6 @@ st.set_page_config(
     page_icon="🚤",
     layout="wide",
 )
-
-plt.rcParams["font.sans-serif"] = ["Hiragino Sans", "Yu Gothic", "Meiryo", "DejaVu Sans"]
-plt.rcParams["axes.unicode_minus"] = False
 
 # --- iPhone向け：ボタン・セレクトボックス・直接入力欄・行間を大きくするCSS ---
 st.markdown(
@@ -323,56 +319,37 @@ def summarize_venue_feature(past_df: pd.DataFrame) -> dict[str, str]:
     }
 
 
-def make_counts_chart_png(past_df: pd.DataFrame, venue: str) -> bytes:
+def build_venue_counts_chart_df(past_df: pd.DataFrame) -> pd.DataFrame:
     norm = normalize_past_df(past_df)
-    boats = norm["艇番"].astype(str).tolist()
-    w1 = norm["1着回数"].astype(int).tolist()
-    w2 = norm["2着回数"].astype(int).tolist()
-    w3 = norm["3着回数"].astype(int).tolist()
-
-    x = np.arange(len(boats))
-    width = 0.25
-
-    fig, ax = plt.subplots(figsize=(6.4, 3.0), dpi=150)
-    ax.bar(x - width, w1, width, label="1着回数")
-    ax.bar(x, w2, width, label="2着回数")
-    ax.bar(x + width, w3, width, label="3着回数")
-    ax.set_xticks(x)
-    ax.set_xticklabels(boats, fontsize=9)
-    ax.set_ylabel("回数", fontsize=9)
-    ax.set_title(f"{venue} 艇番別 1〜3着回数", fontsize=10)
-    ax.legend(fontsize=8)
-    ax.grid(axis="y", linestyle="--", alpha=0.35)
-    fig.tight_layout()
-
-    buf = BytesIO()
-    fig.savefig(buf, format="png", dpi=150)
-    plt.close(fig)
-    return buf.getvalue()
-
-
-def make_top3_rate_chart_png(past_df: pd.DataFrame, venue: str) -> bytes:
-    norm = normalize_past_df(past_df)
-    boats = norm["艇番"].astype(str).tolist()
-    rates = []
+    rows = []
     for _, r in norm.iterrows():
+        rows.append(
+            {
+                "艇番": str(r["艇番"]),
+                "1着回数": int(r["1着回数"]),
+                "2着回数": int(r["2着回数"]),
+                "3着回数": int(r["3着回数"]),
+            }
+        )
+    return pd.DataFrame(rows).set_index("艇番")
+
+
+def build_venue_top3_rate_chart_df(past_df: pd.DataFrame) -> pd.DataFrame:
+    norm = normalize_past_df(past_df)
+    rows = []
+    for _, r in norm.iterrows():
+        w1 = int(r["1着回数"])
+        w2 = int(r["2着回数"])
+        w3 = int(r["3着回数"])
         runs = int(r["出走回数"])
-        tot = int(r["1着回数"]) + int(r["2着回数"]) + int(r["3着回数"])
-        rates.append(round(tot / runs * 100.0, 1) if runs > 0 else 0.0)
-
-    fig, ax = plt.subplots(figsize=(6.4, 2.7), dpi=150)
-    ax.bar(boats, rates, width=0.52)
-    ax.set_ylim(0, 100)
-    ax.set_ylabel("3連率(%)", fontsize=9)
-    ax.set_title(f"{venue} 艇番別 3連率（%）", fontsize=10)
-    ax.tick_params(axis="x", labelsize=9)
-    ax.grid(axis="y", linestyle="--", alpha=0.35)
-    fig.tight_layout()
-
-    buf = BytesIO()
-    fig.savefig(buf, format="png", dpi=150)
-    plt.close(fig)
-    return buf.getvalue()
+        top3_rate = round((w1 + w2 + w3) / runs * 100.0, 1) if runs > 0 else 0.0
+        rows.append(
+            {
+                "艇番": str(r["艇番"]),
+                "3連率(%)": top3_rate,
+            }
+        )
+    return pd.DataFrame(rows).set_index("艇番")
 
 
 def parse_direct_top3(raw_text: str) -> tuple[int, int, int] | None:
@@ -780,10 +757,12 @@ if int(past_df["出走回数"].sum()) <= 0:
     )
 
 st.subheader(f"📈 {selected_venue} 艇番別 1〜3着回数")
-st.image(make_counts_chart_png(past_df, selected_venue), use_container_width=True)
+counts_chart_df = build_venue_counts_chart_df(past_df)
+st.bar_chart(counts_chart_df, use_container_width=True)
 
 st.subheader(f"📊 {selected_venue} 艇番別 3連率（%）")
-st.image(make_top3_rate_chart_png(past_df, selected_venue), use_container_width=True)
+top3_rate_chart_df = build_venue_top3_rate_chart_df(past_df)
+st.bar_chart(top3_rate_chart_df, use_container_width=True)
 
 with st.expander("過去データCSVの確認・差し替え", expanded=False):
     st.dataframe(past_df, use_container_width=True, hide_index=True)
