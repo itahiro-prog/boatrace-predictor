@@ -396,6 +396,43 @@ def parse_direct_top3(raw_text: str) -> tuple[int, int, int] | None:
     return (digits[0], digits[1], digits[2])
 
 
+def encode_race_df_to_params(race_df: pd.DataFrame) -> dict[str, str]:
+    norm = normalize_race_df(race_df)
+    params: dict[str, str] = {}
+    for idx in range(12):
+        b1, b2, b3 = (
+            int(norm.loc[idx, "1着"]),
+            int(norm.loc[idx, "2着"]),
+            int(norm.loc[idx, "3着"]),
+        )
+        key = f"r{idx + 1}"
+        if any(1 <= x <= 6 for x in (b1, b2, b3)):
+            params[key] = f"{b1}{b2}{b3}"
+    return params
+
+
+def decode_race_df_from_params() -> pd.DataFrame:
+    df = default_race_df()
+    for idx in range(12):
+        raw_val = st.query_params.get(f"r{idx + 1}", "")
+        if isinstance(raw_val, list):
+            raw_val = raw_val[0] if raw_val else ""
+        parsed = parse_direct_top3(str(raw_val))
+        if parsed is not None:
+            df.loc[idx, ["1着", "2着", "3着"]] = [parsed[0], parsed[1], parsed[2]]
+    return normalize_race_df(df)
+
+
+def sync_race_params_to_url(race_df: pd.DataFrame) -> None:
+    encoded = encode_race_df_to_params(race_df)
+    for idx in range(12):
+        k = f"r{idx + 1}"
+        if k in encoded:
+            st.query_params[k] = encoded[k]
+        elif k in st.query_params:
+            del st.query_params[k]
+
+
 def find_duplicate_races(race_df: pd.DataFrame) -> list[str]:
     dups = []
     for _, row in race_df.iterrows():
@@ -811,7 +848,7 @@ if race_state_key not in st.session_state:
     if saved_race_path.exists():
         st.session_state[race_state_key] = normalize_race_df(read_csv_auto_encoding(saved_race_path))
     else:
-        st.session_state[race_state_key] = default_race_df()
+        st.session_state[race_state_key] = decode_race_df_from_params()
 
 if applied_races_key not in st.session_state:
     st.session_state[applied_races_key] = set()
@@ -1058,6 +1095,7 @@ for idx in range(12):
 
 normalized_race_df = normalize_race_df(current_race_df)
 st.session_state[race_state_key] = normalized_race_df
+sync_race_params_to_url(normalized_race_df)
 
 if parse_errors:
     st.warning(f"⚠️ 入力形式を確認してください: {', '.join(parse_errors)}")
@@ -1114,8 +1152,10 @@ if st.button("💾 本日の結果CSVを保存", use_container_width=True):
     st.success(f"保存しました: `{saved_file}`")
 
 if st.button("🔄 1R〜12R入力をクリア", use_container_width=True):
-    st.session_state[race_state_key] = default_race_df()
+    empty_race_df = default_race_df()
+    st.session_state[race_state_key] = empty_race_df
     st.session_state[applied_races_key] = set()
+    sync_race_params_to_url(empty_race_df)
     st.rerun()
 
 confirm_key = f"confirm_past_action_{selected_venue}"
