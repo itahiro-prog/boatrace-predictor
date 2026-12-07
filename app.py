@@ -284,6 +284,14 @@ def save_past_df(df: pd.DataFrame, csv_path: Path) -> None:
     normalize_past_df(df).to_csv(csv_path, index=False, encoding="utf-8-sig")
 
 
+def overwrite_venue_csv_on_download(
+    df: pd.DataFrame, state_key: str, csv_path: Path
+) -> None:
+    norm_df = normalize_past_df(df)
+    st.session_state[state_key] = norm_df
+    save_past_df(norm_df, csv_path)
+
+
 def save_race_df(df: pd.DataFrame, venue: str, target_date: date) -> Path:
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     out_path = RESULTS_DIR / f"{venue}_{target_date.isoformat()}.csv"
@@ -850,11 +858,13 @@ with st.expander("過去データCSVの確認・差し替え", expanded=False):
         past_df = parsed_past
         st.success(f"{selected_venue} の過去データCSVを更新しました。")
     st.download_button(
-        label=f"⬇️ {selected_venue} 過去データCSVをダウンロード",
+        label=f"⬇️ {selected_venue} 過去データCSVをダウンロード（venues/{selected_venue}.csv に上書き保存）",
         data=df_to_csv_bytes(past_df),
-        file_name=f"{selected_venue}_past.csv",
+        file_name=f"{selected_venue}.csv",
         mime="text/csv",
         use_container_width=True,
+        on_click=overwrite_venue_csv_on_download,
+        args=(past_df, past_state_key, past_path),
     )
 
 
