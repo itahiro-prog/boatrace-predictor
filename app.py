@@ -12,7 +12,7 @@ st.set_page_config(
     layout="wide",
 )
 
-# --- iPhone向け：ボタン・セレクトボックス・直接入力欄・行間を大きくするCSS ---
+# --- iPhone向け：ボタン・セレクトボックス・直接入力欄・行間・グラフスクロール調整CSS ---
 st.markdown(
     """
     <style>
@@ -53,10 +53,6 @@ st.markdown(
         overflow-y: auto !important;
     }
 
-    section.main,
-    div[data-testid="stMainBlockContainer"] {
-        padding-bottom: 22rem !important;
-    }
     div[data-testid="stVegaLiteChart"],
     div[data-testid="stVegaLiteChart"] > div,
     div[data-testid="stVegaLiteChart"] canvas,
@@ -65,6 +61,11 @@ st.markdown(
     div[data-testid="stArrowVegaLiteChart"] canvas {
         pointer-events: none !important;
         touch-action: pan-y !important;
+    }
+
+    section.main,
+    div[data-testid="stMainBlockContainer"] {
+        padding-bottom: 22rem !important;
     }
     </style>
     """,
@@ -548,6 +549,68 @@ def compute_probabilities(
         )
     return pd.DataFrame(rows)
 
+
+def evaluate_race_hit(
+    actual_top3: tuple[int, int, int],
+    past_df: pd.DataFrame,
+    prior_race_df: pd.DataFrame,
+    race_ranks: dict[int, str],
+    prior_weight: float,
+    recent_weight: float,
+    rank_weight: float,
+    top_n: int = 5,
+    upset_max_prob: float = 2.0,
+) -> dict[str, str]:
+    b1, b2, b3 = actual_top3
+    actual_str = f"{b1}-{b2}-{b3}"
+    if not (1 <= b1 <= 6 and 1 <= b2 <= 6 and 1 <= b3 <= 6):
+        return {
+            "結果": actual_str if any(x > 0 for x in actual_top3) else "未入力",
+            "本命判定": "-",
+            "大穴判定": "-",
+            "1着予想順位": "-",
+        }
+    if len({b1, b2, b3}) < 3:
+        return {
+            "結果": actual_str,
+            "本命判定": "重複あり",
+            "大穴判定": "重複あり",
+            "1着予想順位": "-",
+        }
+
+    prior_tally = tally_race_df(prior_race_df)
+    prob_df = compute_probabilities(
+        past_df=past_df,
+        recent_tally_df=prior_tally,
+        selected_ranks=race_ranks,
+        prior_weight=prior_weight,
+        recent_weight=recent_weight,
+        rank_weight=rank_weight,
+    )
+    main_df, upset_df = compute_trifecta_main_and_upset(
+        prob_df=prob_df,
+        top_n=top_n,
+        upset_max_prob=upset_max_prob,
+    )
+
+    main_list = main_df["買い目"].astype(str).tolist()
+    upset_list = upset_df["買い目"].astype(str).tolist()
+
+    main_hit = f"🎯 的中（{main_list.index(actual_str) + 1}位）" if actual_str in main_list else "×"
+    upset_hit = f"💥 的中（{upset_list.index(actual_str) + 1}位）" if actual_str in upset_list else "×"
+
+    ranked_1st = prob_df.sort_values(by="1着確率(%)", ascending=False).reset_index(drop=True)
+    boat1_label = f"{b1}号艇"
+    rank_1st_matches = ranked_1st.index[ranked_1st["艇番"] == boat1_label].tolist()
+    rank_1st_txt = f"{boat1_label} {rank_1st_matches[0] + 1}位" if rank_1st_matches else "-"
+
+    return {
+        "結果": actual_str,
+        "本命判定": main_hit,
+        "大穴判定": upset_hit,
+        "1着予想順位": rank_1st_txt,
+    }
+
 def compute_trifecta_main_and_upset(
     prob_df: pd.DataFrame,
     top_n: int = 5,
@@ -994,6 +1057,47 @@ if dup_races:
     st.warning(f"⚠️ 同一レース内で1着・2着・3着の艇番が重複しています: {', '.join(dup_races)}")
 
 tally_df = tally_race_df(normalized_race_df)
+
+st.subheader("🎯 入力済みレースの的中判定")
+hit_rows = []
+for idx in range(12):
+    r_num = idx + 1
+    r_lbl = f"{r_num}R"
+    actual_tuple = (
+        int(normalized_race_df.loc[idx, "1着"]),
+        int(normalized_race_df.loc[idx, "2着"]),
+        int(normalized_race_df.loc[idx, "3着"]),
+    )
+    if not any(1 <= x <= 6 for x in actual_tuple):
+        continue
+
+    prior_df = normalized_race_df.iloc[:idx].copy()
+    r_ranks = {
+        b_num: normalize_rank_value(
+            st.session_state.get(
+                f"boat_rank_{selected_venue}_{selected_date.isoformat()}_{r_num}_{b_num}",
+                "未設定",
+            )
+        )
+        for b_num in range(1, 7)
+    }
+    judged = evaluate_race_hit(
+        actual_top3=actual_tuple,
+        past_df=past_df,
+        prior_race_df=prior_df,
+        race_ranks=r_ranks,
+        prior_weight=prior_weight,
+        recent_weight=recent_weight,
+        rank_weight=rank_weight,
+        top_n=5,
+        upset_max_prob=upset_max_prob,
+    )
+    hit_rows.append({"レース": r_lbl, **judged})
+
+if hit_rows:
+    st.dataframe(pd.DataFrame(hit_rows), use_container_width=True, hide_index=True)
+else:
+    st.caption("※ 着順を入力すると、各レースの本命・大穴的中判定がここに表示されます。")
 
 if st.button("💾 本日の結果CSVを保存", use_container_width=True):
     saved_file = save_race_df(normalized_race_df, selected_venue, selected_date)
