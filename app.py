@@ -57,6 +57,15 @@ st.markdown(
     div[data-testid="stMainBlockContainer"] {
         padding-bottom: 22rem !important;
     }
+    div[data-testid="stVegaLiteChart"],
+    div[data-testid="stVegaLiteChart"] > div,
+    div[data-testid="stVegaLiteChart"] canvas,
+    div[data-testid="stArrowVegaLiteChart"],
+    div[data-testid="stArrowVegaLiteChart"] > div,
+    div[data-testid="stArrowVegaLiteChart"] canvas {
+        pointer-events: none !important;
+        touch-action: pan-y !important;
+    }
     </style>
     """,
     unsafe_allow_html=True,
