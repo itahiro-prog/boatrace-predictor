@@ -90,6 +90,19 @@ VENUES = [
     "浜名湖",
     "平和島",
     "鳴門",
+    "芦屋",
+    "下関",
+    "宮島",
+    "桐生",
+    "戸田",
+    "江戸川",
+    "三国",
+    "児島",
+    "多摩川",
+    "徳山",
+    "尼崎",
+    "福岡",
+           
 ]
 
 BOATS = [f"{i}号艇" for i in range(1, 7)]
@@ -394,6 +407,40 @@ def parse_direct_top3(raw_text: str) -> tuple[int, int, int] | None:
     while len(digits) < 3:
         digits.append(0)
     return (digits[0], digits[1], digits[2])
+
+
+def get_initial_venue_from_params() -> str:
+    raw = st.query_params.get("venue", "")
+    if isinstance(raw, list):
+        raw = raw[0] if raw else ""
+    val = str(raw).strip()
+    return val if val in VENUES else VENUES[0]
+
+
+def get_initial_date_from_params() -> date:
+    raw = st.query_params.get("date", "")
+    if isinstance(raw, list):
+        raw = raw[0] if raw else ""
+    val = str(raw).strip()
+    if val:
+        try:
+            return date.fromisoformat(val)
+        except ValueError:
+            pass
+    return date.today()
+
+
+def sync_venue_and_date_to_url(venue: str, target_date: date) -> None:
+    prev_scope = st.session_state.get("_url_scope_key")
+    cur_scope = f"{venue}_{target_date.isoformat()}"
+    if prev_scope is not None and prev_scope != cur_scope:
+        for idx in range(12):
+            k = f"r{idx + 1}"
+            if k in st.query_params:
+                del st.query_params[k]
+    st.session_state["_url_scope_key"] = cur_scope
+    st.query_params["venue"] = venue
+    st.query_params["date"] = target_date.isoformat()
 
 
 def encode_race_df_to_params(race_df: pd.DataFrame) -> dict[str, str]:
@@ -819,17 +866,23 @@ st.title("🚤 ボートレース 3連単予想アプリ")
 # =====================================================================
 st.header("1️⃣ レース場と日付を選ぶ（過去データ反映）")
 
+init_venue = get_initial_venue_from_params()
 selected_venue = st.pills(
     "開催場を選択",
     options=VENUES,
-    default=VENUES[0],
+    default=init_venue,
     selection_mode="single",
     key="top_venue_pills",
 )
 if not selected_venue:
-    selected_venue = VENUES[0]
+    selected_venue = init_venue
 
-selected_date = st.date_input("対象日", value=date.today(), key="top_date_input")
+init_date = get_initial_date_from_params()
+selected_date = st.date_input("対象日", value=init_date, key="top_date_input")
+if not isinstance(selected_date, date):
+    selected_date = init_date
+
+sync_venue_and_date_to_url(selected_venue, selected_date)
 
 past_state_key = f"past_df_{selected_venue}"
 race_state_key = f"race_df_{selected_venue}_{selected_date.isoformat()}"
