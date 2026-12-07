@@ -45,6 +45,35 @@ st.markdown(
     div[data-testid="stHorizontalBlock"] {
         margin-bottom: 0.35rem;
     }
+    current_race_df = normalize_race_df(st.session_state[race_state_key]).copy()
+parse_errors: list[str] = []
+
+for idx in range(12):
+    race_label = f"{idx + 1}R"
+    b1, b2, b3 = (
+        int(current_race_df.loc[idx, "1着"]),
+        int(current_race_df.loc[idx, "2着"]),
+        int(current_race_df.loc[idx, "3着"]),
+    )
+    default_str = "" if (b1 == 0 and b2 == 0 and b3 == 0) else f"{b1}-{b2}-{b3}"
+    d_col1, d_col2 = st.columns([0.7, 2.3])
+    with d_col1:
+        st.markdown(f"**{race_label}**")
+    with d_col2:
+        typed = st.text_input(
+            f"{race_label} 着順入力",
+            value=default_str,
+            placeholder="例: 123 または 1-2-3",
+            key=f"dir_v2_{selected_venue}_{selected_date.isoformat()}_{idx}",
+            label_visibility="collapsed",
+        )
+    parsed = parse_direct_top3(typed)
+    if parsed is None:
+        parse_errors.append(race_label)
+    else:
+        current_race_df.loc[idx, ["1着", "2着", "3着"]] = [parsed[0], parsed[1], parsed[2]]
+
+normalized_race_df = normalize_race_df(current_race_df)
     </style>
     """,
     unsafe_allow_html=True,
