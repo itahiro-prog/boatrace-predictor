@@ -1119,6 +1119,8 @@ if st.button("🔄 1R〜12R入力をクリア", use_container_width=True):
     st.rerun()
 
 confirm_key = f"confirm_past_action_{selected_venue}"
+confirm_cb_key = f"confirm_past_cb_{selected_venue}"
+
 with st.expander(
     "結果CSVの読込・DL／過去データへの足し算",
     expanded=bool(st.session_state.get(confirm_key, False)),
@@ -1147,9 +1149,11 @@ with st.expander(
     st.caption(f"過去データ対象: `{past_path}` ／ 加算済みレース: {applied_text}")
     confirm_past_action = st.checkbox(
         f"{selected_venue} の過去データに未反映レースを足し算することに同意する",
-        value=False,
-        key=confirm_key,
+        key=confirm_cb_key,
     )
+    if confirm_past_action:
+        st.session_state[confirm_key] = True
+
     if st.button(
         "➕ 過去データに足し算（未反映レースのみ）",
         type="primary",
@@ -1174,6 +1178,7 @@ with st.expander(
                 applied_races.update(newly_added)
                 st.session_state[applied_races_key] = applied_races
                 st.session_state[confirm_key] = False
+                st.session_state[confirm_cb_key] = False
                 st.success(f"{selected_venue} の過去データに **{', '.join(f'{r}R' for r in newly_added)}** を加算しました。")
                 st.rerun()
 
