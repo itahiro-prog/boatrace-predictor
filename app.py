@@ -538,5 +538,8 @@ for r_num in range(1, 13):
 
 all_races_df = build_all_races_summary(
     stats_df=stats_df,
-    combo_cnt=combo
+    combo_cnt=combo_cnt,
+    race_inputs=race_inputs,
+    parsed_race_ranks=parsed_race_ranks,
+)
     
