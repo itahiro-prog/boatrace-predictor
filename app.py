@@ -1,5 +1,4 @@
 import base64
-import json
 import os
 from io import StringIO
 from pathlib import Path
@@ -74,7 +73,7 @@ def sync_csv_to_github(venue: str, df: pd.DataFrame) -> Tuple[bool, str]:
         )
         if get_resp.status_code == 200:
             sha = get_resp.json().get("sha")
-        elif get_resp.status_code not in (200, 404):
+        elif get_resp.status_code != 404:
             return False, f"GitHub 既存ファイル確認エラー ({get_resp.status_code}): {get_resp.text}"
     except Exception as e:
         return False, f"GitHub 通信エラー (GET): {e}"
@@ -303,7 +302,7 @@ with col_v3:
             st.error(f"CSV読み込みエラー: {e}")
 
 with st.expander(f"現在の過去データ（{selected_venue}：{len(past_df)}件）を表示"):
-    st.dataframe(past_df, use_container_width=True)
+    st.dataframe(past_df, width="stretch")
 
 # --- 第2章：当日レース結果（r1〜r12）入力と3連単予想 ---
 st.header("第2章：レース結果入力（r1〜r12）と3連単予想")
@@ -341,7 +340,7 @@ with col_p2:
         st.info("データが蓄積されると大穴候補が表示されます。")
 
 st.subheader("📊 艇番別 過去成績集計")
-st.dataframe(stats_df, use_container_width=True)
+st.dataframe(stats_df, width="stretch")
 
 # --- 第3章：過去データへの足し算と GitHub 自動保存 ---
 st.header("第3章：過去データに足し算（GitHub 自動保存）")
