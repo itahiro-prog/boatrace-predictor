@@ -25,6 +25,8 @@ VENUES: List[str] = [
     "下関", "若松", "芦屋", "福岡", "唐津", "大村",
 ]
 
+QUICK_VENUES: List[str] = ["常滑", "多摩川", "蒲郡", "住之江", "浜名湖", "尼崎"]
+
 COLUMNS: List[str] = [
     "r1", "r2", "r3", "r4", "r5", "r6",
     "r7", "r8", "r9", "r10", "r11", "r12",
@@ -398,9 +400,9 @@ def sync_query_params(venue: str, race_inputs: List[str], race_date: str) -> Non
 
 # ==================== [3/3 START] ====================
 qp = st.query_params
-init_venue = str(qp.get("venue", "多摩川"))
+init_venue = str(qp.get("venue", "常滑"))
 if init_venue not in VENUES:
-    init_venue = "多摩川"
+    init_venue = "常滑"
 init_date = str(qp.get("date", pd.Timestamp.today().strftime("%Y-%m-%d")))
 
 if "selected_venue" not in st.session_state:
@@ -424,23 +426,37 @@ def _set_target_race(race_num: int) -> None:
 
 st.title("🚤 ボートレース 3連単予想＆過去データ管理")
 
-# --- 第1章：開催場ボタン選択と過去データCSV管理 ---
-st.header("第1章：開催場ボタンと過去データCSV（venues/{開催場}.csv）")
+# --- 第1章：スクロール短縮の開催場選択と過去データCSV管理 ---
+st.header("第1章：開催場と過去データCSV")
 selected_venue = st.session_state["selected_venue"]
 
-for row_start in range(0, len(VENUES), 6):
-    btn_cols = st.columns(6)
-    for idx, venue_name in enumerate(VENUES[row_start : row_start + 6]):
-        with btn_cols[idx]:
-            is_active = venue_name == selected_venue
-            if st.button(
-                venue_name,
-                key=f"venue_btn_{venue_name}",
-                type="primary" if is_active else "secondary",
-                width="stretch",
-            ):
-                st.session_state["selected_venue"] = venue_name
-                st.rerun()
+st.caption("よく使う開催場（ワンタップ切替）")
+q_cols = st.columns(len(QUICK_VENUES))
+for idx, v_name in enumerate(QUICK_VENUES):
+    with q_cols[idx]:
+        if st.button(
+            v_name,
+            key=f"quick_venue_{v_name}",
+            type="primary" if v_name == selected_venue else "secondary",
+            width="stretch",
+        ):
+            st.session_state["selected_venue"] = v_name
+            st.rerun()
+
+with st.expander(f"🏟️ 全24場から選ぶ（現在：{selected_venue}）", expanded=False):
+    for row_start in range(0, len(VENUES), 6):
+        btn_cols = st.columns(6)
+        for idx, venue_name in enumerate(VENUES[row_start : row_start + 6]):
+            with btn_cols[idx]:
+                is_active = venue_name == selected_venue
+                if st.button(
+                    venue_name,
+                    key=f"venue_btn_{venue_name}",
+                    type="primary" if is_active else "secondary",
+                    width="stretch",
+                ):
+                    st.session_state["selected_venue"] = venue_name
+                    st.rerun()
 
 selected_venue = st.session_state["selected_venue"]
 past_df = load_past_df(selected_venue)
@@ -479,17 +495,17 @@ with col_v2:
         except Exception as e:
             st.error(f"CSV読み込みエラー: {e}")
 
-with st.expander(f"現在の過去データ（{selected_venue}：{len(past_df)}件）を表示"):
+with st.expander(f"現在の過去データ（{selected_venue}：{len(past_df)}件）を表示", expanded=False):
     st.dataframe(past_df, width="stretch")
 
-# --- 第2章：ランク一括入力・レース結果（r1〜r12）・12R一覧連動・予想 ---
+# --- 第2章：ランク一括入力・レース結果（r1〜r12）・12R一覧連動・予想・グラフ ---
 st.header("第2章：出場選手ランク一括入力・1R〜12R一覧連動・3連単予想")
 
 st.subheader("🏅 出場選手ランクの一括入力（1行＝1レース：1〜6号艇）")
 bulk_ranks_text = st.text_area(
     "A1 / A2 / B1 / B2 をスペース・カンマ・スラッシュ・ハイフン区切りで1行に6艇分を入力（上から1R〜12R対応）",
     value=st.session_state["bulk_ranks_text"],
-    height=140,
+    height=130,
     placeholder="例:\nA1 B1 B1 A2 B2 B1\nA2 A1 B1 B2 B1 B2",
     key="bulk_ranks_textarea",
 )
@@ -497,7 +513,7 @@ st.session_state["bulk_ranks_text"] = bulk_ranks_text
 parsed_race_ranks = parse_bulk_ranks(bulk_ranks_text)
 
 if parsed_race_ranks:
-    with st.expander("パース済みランク表（1〜6号艇）を確認"):
+    with st.expander("パース済みランク表（1〜6号艇）を確認", expanded=False):
         preview_rows = [
             {
                 "レース": f"{r_idx + 1}R",
@@ -591,8 +607,20 @@ with col_p2:
     else:
         st.info("データが蓄積されると大穴候補が表示されます。")
 
-st.subheader("📊 艇番別 過去成績集計")
+st.subheader("📊 艇番別 過去成績集計＆グラフ")
 st.dataframe(stats_df, width="stretch", hide_index=True)
+
+if not stats_df.empty and int(stats_df["3連対数"].sum()) > 0:
+    chart_base_df = stats_df.set_index("艇番")
+    col_g1, col_g2 = st.columns(2)
+    with col_g1:
+        st.markdown("##### 着順別回数（1着・2着・3着）")
+        st.bar_chart(chart_base_df[["1着", "2着", "3着"]], width="stretch")
+    with col_g2:
+        st.markdown("##### 3連率（%）")
+        st.bar_chart(chart_base_df[["3連率(%)"]], width="stretch")
+else:
+    st.info("過去データが蓄積されると、艇番別の着順グラフと3連率グラフが表示されます。")
 
 # --- 第3章：過去データへの足し算と GitHub 自動保存 ---
 st.header("第3章：過去データに足し算（GitHub 自動保存）")
