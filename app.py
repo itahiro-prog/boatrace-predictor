@@ -327,10 +327,10 @@ def predict_sanrentan(
             "過去出現": item["過去出現"],
             "平均3連率(%)": item["平均3連率(%)"],
         }
-        for i, item in enumerate(fav_sorted[:8])
+        for i, item in enumerate(fav_sorted[:5])
     ]
 
-    hole_pool = fav_sorted[8:30]
+    hole_pool = fav_sorted[5:24]
     hole_sorted = sorted(hole_pool, key=lambda x: x["穴スコア"], reverse=True)
     dark_horses = [
         {
@@ -341,7 +341,7 @@ def predict_sanrentan(
             "過去出現": item["過去出現"],
             "平均3連率(%)": item["平均3連率(%)"],
         }
-        for i, item in enumerate(hole_sorted[:6])
+        for i, item in enumerate(hole_sorted[:3])
     ]
     return favorites, dark_horses
 
@@ -578,14 +578,14 @@ favorites, dark_horses = predict_sanrentan(
 st.subheader(f"🔎 選択レース詳細：{target_race_no}R")
 col_p1, col_p2 = st.columns(2)
 with col_p1:
-    st.markdown(f"#### 🎯 本命候補（{target_race_no}R・3連単）")
+    st.markdown(f"#### 🎯 本命候補（上位5件・{target_race_no}R）")
     if favorites:
         st.table(pd.DataFrame(favorites))
     else:
         st.info("過去データを追加すると予想スコアが算出されます。")
 
 with col_p2:
-    st.markdown(f"#### 💥 大穴候補（{target_race_no}R・3連単）")
+    st.markdown(f"#### 💥 大穴候補（上位3件・{target_race_no}R）")
     if dark_horses:
         st.table(pd.DataFrame(dark_horses))
     else:
