@@ -1,3 +1,4 @@
+# ==================== [1/3 START] ====================
 import base64
 import os
 from io import StringIO
@@ -138,7 +139,9 @@ def save_past_df(venue: str, df: pd.DataFrame) -> Tuple[bool, str]:
     clean_df = clean_df[["date", "race_no", "sanrentan", "raw_input"]].fillna("")
     clean_df.to_csv(path, index=False, encoding="utf-8-sig")
     return sync_csv_to_github(venue, clean_df)
+# ==================== [1/3 END] ====================
 
+# ==================== [2/3 START] ====================
 def normalize_sanrentan(val: str) -> str:
     digits = [ch for ch in str(val).strip() if ch in "123456"]
     if len(digits) == 3 and len(set(digits)) == 3:
@@ -391,7 +394,9 @@ def sync_query_params(venue: str, race_inputs: List[str], race_date: str) -> Non
             st.query_params[k] = v
     except Exception:
         pass
+# ==================== [2/3 END] ====================
 
+# ==================== [3/3 START] ====================
 qp = st.query_params
 init_venue = str(qp.get("venue", "多摩川"))
 if init_venue not in VENUES:
@@ -465,7 +470,10 @@ with col_v2:
             for c in ["date", "race_no", "sanrentan", "raw_input"]:
                 if c not in up_df.columns:
                     up_df[c] = ""
-            ok, msg = save_past_df(selected_venue, up_df[["date", "race_no", "sanrentan", "raw_input"]])
+            ok, msg = save_past_df(
+                selected_venue,
+                up_df[["date", "race_no", "sanrentan", "raw_input"]],
+            )
             past_df = load_past_df(selected_venue)
             (st.success if ok else st.warning)(msg)
         except Exception as e:
@@ -522,7 +530,7 @@ sync_query_params(selected_venue, race_inputs, race_date)
 
 stats_df, combo_cnt = compute_stats(past_df)
 
-st.subheader("📋 1R〜12R 予想サマリー一覧（番号ボタンまたは行クリックで詳細連動）")
+st.subheader("📋 1R〜12R 予想サマリー一覧（番号ボタンで詳細切替）")
 race_btn_cols = st.columns(12)
 for r_num in range(1, 13):
     with race_btn_cols[r_num - 1]:
@@ -542,4 +550,77 @@ all_races_df = build_all_races_summary(
     race_inputs=race_inputs,
     parsed_race_ranks=parsed_race_ranks,
 )
-    
+display_summary_df = all_races_df.copy()
+cur_no = int(st.session_state["target_race_no"])
+display_summary_df.insert(
+    0,
+    "選択",
+    ["▶" if (i + 1) == cur_no else "" for i in range(len(display_summary_df))],
+)
+
+st.dataframe(
+    display_summary_df,
+    width="stretch",
+    hide_index=True,
+)
+
+target_race_no = int(st.session_state["target_race_no"])
+target_race_idx = target_race_no - 1
+
+favorites, dark_horses = predict_sanrentan(
+    stats_df=stats_df,
+    combo_cnt=combo_cnt,
+    race_inputs=race_inputs,
+    parsed_race_ranks=parsed_race_ranks,
+    target_race_idx=target_race_idx,
+)
+
+st.subheader(f"🔎 選択レース詳細：{target_race_no}R")
+col_p1, col_p2 = st.columns(2)
+with col_p1:
+    st.markdown(f"#### 🎯 本命候補（{target_race_no}R・3連単）")
+    if favorites:
+        st.table(pd.DataFrame(favorites))
+    else:
+        st.info("過去データを追加すると予想スコアが算出されます。")
+
+with col_p2:
+    st.markdown(f"#### 💥 大穴候補（{target_race_no}R・3連単）")
+    if dark_horses:
+        st.table(pd.DataFrame(dark_horses))
+    else:
+        st.info("データが蓄積されると大穴候補が表示されます。")
+
+st.subheader("📊 艇番別 過去成績集計")
+st.dataframe(stats_df, width="stretch", hide_index=True)
+
+# --- 第3章：過去データへの足し算と GitHub 自動保存 ---
+st.header("第3章：過去データに足し算（GitHub 自動保存）")
+if st.button("➕ 入力したレース結果を過去データに足し算して保存", type="primary"):
+    new_rows = []
+    for idx, raw_val in enumerate(race_inputs):
+        norm = normalize_sanrentan(raw_val)
+        if norm:
+            new_rows.append({
+                "date": race_date,
+                "race_no": f"{idx + 1}R",
+                "sanrentan": norm,
+                "raw_input": raw_val.strip(),
+            })
+
+    if not new_rows:
+        st.warning("有効な3連単データ（例: 1-2-3 または 123）が1件も入力されていません。")
+    else:
+        updated_df = pd.concat([past_df, pd.DataFrame(new_rows)], ignore_index=True)
+        ok, msg = save_past_df(selected_venue, updated_df)
+        st.session_state["last_save_status"] = (ok, msg, len(new_rows))
+        st.rerun()
+
+if "last_save_status" in st.session_state:
+    ok, msg, added_cnt = st.session_state["last_save_status"]
+    if ok:
+        st.success(f"{added_cnt}件を過去データに足し算しました。{msg}")
+    else:
+        st.error(f"{added_cnt}件をローカルに足し算しましたが、GitHub 同期で問題が起きました：{msg}")
+# ==================== [3/3 END] ====================
+
