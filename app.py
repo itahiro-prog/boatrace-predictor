@@ -48,6 +48,8 @@ RANK_SCORE_MAP: Dict[str, float] = {
     "B2": -1.0,
 }
 
+MOTOR_ORDER_BONUSES: List[float] = [3.0, 2.2, 1.5, 0.8, 0.2, 0.0]
+
 
 def _get_secret(key: str, default: str = "") -> str:
     try:
@@ -179,11 +181,36 @@ def save_past_df(venue: str, df: pd.DataFrame) -> Tuple[bool, str]:
 # ==================== [1/3 END] ====================
 
 # ==================== [2/3 START] ====================
+def _empty_12x6_map() -> Dict[str, Dict[str, str]]:
+    return {
+        str(r_no): {str(b_no): "" for b_no in range(1, 7)}
+        for r_no in range(1, 13)
+    }
+
+
+def _normalize_12x6_map(raw_map: object) -> Dict[str, Dict[str, str]]:
+    base = _empty_12x6_map()
+    if not isinstance(raw_map, dict):
+        return base
+    for r_no in range(1, 13):
+        r_key = str(r_no)
+        raw_boats = raw_map.get(r_key) if isinstance(raw_map.get(r_key), dict) else raw_map.get(r_no)
+        if isinstance(raw_boats, dict):
+            for b_no in range(1, 7):
+                b_key = str(b_no)
+                val = raw_boats.get(b_key) if b_key in raw_boats else raw_boats.get(b_no, "")
+                base[r_key][b_key] = str(val or "").strip()
+    return base
+
+
 def _empty_single_draft(default_date: str) -> Dict[str, object]:
     return {
         "date": default_date,
         "bulk_ranks": "",
         "races": {col: "" for col in COLUMNS},
+        "motors": _empty_12x6_map(),
+        "exhibits": _empty_12x6_map(),
+        "motor_ascending": True,
     }
 
 
@@ -197,6 +224,9 @@ def _normalize_single_draft(raw_obj: object, default_date: str) -> Dict[str, obj
     races_map: Dict[str, str] = base["races"]  # type: ignore[assignment]
     for col in COLUMNS:
         races_map[col] = str(races_raw.get(col) or "")
+    base["motors"] = _normalize_12x6_map(raw_obj.get("motors"))
+    base["exhibits"] = _normalize_12x6_map(raw_obj.get("exhibits"))
+    base["motor_ascending"] = bool(raw_obj.get("motor_ascending", True))
     return base
 
 
@@ -236,36 +266,6 @@ def load_venue_draft(venue: str, default_date: str, pull_github: bool = True) ->
     return _empty_single_draft(default_date)
 
 
-def save_venue_draft(
-    venue: str,
-    race_date: str,
-    bulk_ranks: str,
-    race_inputs: List[str],
-    push_github: bool = False,
-) -> Tuple[bool, str]:
-    store = _load_all_drafts_store(pull_github=push_github)
-    store[venue] = {
-        "date": race_date,
-        "bulk_ranks": bulk_ranks,
-        "races": {
-            COLUMNS[i]: (race_inputs[i] if i < len(race_inputs) else "")
-            for i in range(len(COLUMNS))
-        },
-    }
-    json_str = json.dumps({"venues": store}, ensure_ascii=False, indent=2)
-
-    ALL_DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    ALL_DRAFTS_PATH.write_text(json_str, encoding="utf-8")
-
-    if push_github:
-        return put_github_file_safe(
-            rel_path=ALL_DRAFTS_REL_PATH,
-            text_content=json_str,
-            commit_msg=f"Update draft ({venue})",
-        )
-    return True, "ローカルの _drafts.json を更新しました。"
-
-
 def normalize_sanrentan(val: str) -> str:
     digits = [ch for ch in str(val).strip() if ch in "123456"]
     if len(digits) == 3 and len(set(digits)) == 3:
@@ -285,6 +285,14 @@ def light_rank_pick_key(venue: str, race_no: int, boat_no: int) -> str:
     return f"light_rank_{venue}_{race_no}R_{boat_no}艇"
 
 
+def motor_num_key(venue: str, race_no: int, boat_no: int) -> str:
+    return f"motor_no_{venue}_{race_no}R_{boat_no}号艇"
+
+
+def exhibit_pick_key(venue: str, race_no: int, boat_no: int) -> str:
+    return f"exhibit_time_{venue}_{race_no}R_{boat_no}号艇"
+
+
 def _ensure_venue_rank_cache(venue: str) -> Dict[int, Dict[int, str]]:
     if "_ranks_cache" not in st.session_state:
         st.session_state["_ranks_cache"] = {}
@@ -297,6 +305,25 @@ def _ensure_venue_rank_cache(venue: str) -> Dict[int, Dict[int, str]]:
     return cache_all[venue]
 
 
+def _ensure_venue_motor_exhibit_cache(
+    venue: str,
+) -> Tuple[Dict[int, Dict[int, str]], Dict[int, Dict[int, str]]]:
+    if "_motors_cache" not in st.session_state:
+        st.session_state["_motors_cache"] = {}
+    if "_exhibits_cache" not in st.session_state:
+        st.session_state["_exhibits_cache"] = {}
+
+    m_all: Dict[str, Dict[int, Dict[int, str]]] = st.session_state["_motors_cache"]
+    e_all: Dict[str, Dict[int, Dict[int, str]]] = st.session_state["_exhibits_cache"]
+
+    if venue not in m_all:
+        m_all[venue] = {r_no: {b_no: "" for b_no in range(1, 7)} for r_no in range(1, 13)}
+    if venue not in e_all:
+        e_all[venue] = {r_no: {b_no: "" for b_no in range(1, 7)} for r_no in range(1, 13)}
+
+    return m_all[venue], e_all[venue]
+
+
 def _sync_race_keys_from_cache(venue: str, race_no: int) -> None:
     v_cache = _ensure_venue_rank_cache(venue)
     r_map = v_cache.get(race_no, {b_no: "" for b_no in range(1, 7)})
@@ -306,6 +333,34 @@ def _sync_race_keys_from_cache(venue: str, race_no: int) -> None:
             val = ""
         st.session_state[rank_pick_key(venue, race_no, b_no)] = val
         st.session_state[light_rank_pick_key(venue, race_no, b_no)] = val
+
+    m_cache, e_cache = _ensure_venue_motor_exhibit_cache(venue)
+    for b_no in range(1, 7):
+        st.session_state[motor_num_key(venue, race_no, b_no)] = str(m_cache[race_no].get(b_no, ""))
+        st.session_state[exhibit_pick_key(venue, race_no, b_no)] = str(e_cache[race_no].get(b_no, ""))
+
+
+def _cache_to_serialized_12x6(
+    cache_12x6: Dict[int, Dict[int, str]],
+) -> Dict[str, Dict[str, str]]:
+    out: Dict[str, Dict[str, str]] = {}
+    for r_no in range(1, 13):
+        r_map = cache_12x6.get(r_no, {})
+        out[str(r_no)] = {
+            str(b_no): str(r_map.get(b_no, "")).strip()
+            for b_no in range(1, 7)
+        }
+    return out
+
+
+def _apply_serialized_12x6_to_cache(
+    cache_12x6: Dict[int, Dict[int, str]],
+    raw_map: Dict[str, Dict[str, str]],
+) -> None:
+    for r_no in range(1, 13):
+        r_boats = raw_map.get(str(r_no), {})
+        for b_no in range(1, 7):
+            cache_12x6[r_no][b_no] = str(r_boats.get(str(b_no), "")).strip()
 
 
 def cache_to_matrix(venue: str) -> List[List[str]]:
@@ -379,6 +434,74 @@ def get_race_rank_map(
     return rank_map
 
 
+def _parse_float_or_none(val: object) -> Optional[float]:
+    if val is None:
+        return None
+    s = str(val).strip().replace("％", "").replace("秒", "")
+    if not s:
+        return None
+    try:
+        num = float(s)
+        return None if pd.isna(num) else num
+    except Exception:
+        return None
+
+
+def _parse_motor_int(val: object) -> Optional[int]:
+    if val is None:
+        return None
+    s = str(val).strip()
+    digits = "".join(ch for ch in s if ch.isdigit())
+    if not digits:
+        return None
+    num = int(digits)
+    return num if 1 <= num <= 999 else None
+
+
+def compute_motor_rank_bonuses(
+    race_motors: Optional[Dict[str, object]],
+    w_motor: float = 1.0,
+    ascending: bool = True,
+) -> Dict[str, float]:
+    """そのレースの1〜6号艇モーター番号の大小順位だけで加点マップを返す。"""
+    bonuses: Dict[str, float] = {str(i): 0.0 for i in range(1, 7)}
+    if not race_motors:
+        return bonuses
+
+    valid_items: List[Tuple[str, int]] = []
+    for boat_no in range(1, 7):
+        b_key = str(boat_no)
+        m_int = _parse_motor_int(race_motors.get(b_key))
+        if m_int is not None:
+            valid_items.append((b_key, m_int))
+
+    if not valid_items:
+        return bonuses
+
+    sorted_items = sorted(valid_items, key=lambda x: x[1], reverse=not ascending)
+
+    idx = 0
+    while idx < len(sorted_items):
+        cur_val = sorted_items[idx][1]
+        tie_group = [sorted_items[idx][0]]
+        j = idx + 1
+        while j < len(sorted_items) and sorted_items[j][1] == cur_val:
+            tie_group.append(sorted_items[j][0])
+            j += 1
+
+        slot_bonuses = [
+            MOTOR_ORDER_BONUSES[k] if k < len(MOTOR_ORDER_BONUSES) else 0.0
+            for k in range(idx, j)
+        ]
+        avg_bonus = (sum(slot_bonuses) / len(slot_bonuses)) * w_motor
+        for b_key in tie_group:
+            bonuses[b_key] = round(avg_bonus, 4)
+
+        idx = j
+
+    return bonuses
+
+
 def compute_stats(df: pd.DataFrame) -> Tuple[pd.DataFrame, Dict[str, int]]:
     first_cnt = {str(i): 0 for i in range(1, 7)}
     second_cnt = {str(i): 0 for i in range(1, 7)}
@@ -423,11 +546,16 @@ def predict_sanrentan(
     race_inputs: List[str],
     parsed_race_ranks: Optional[List[List[str]]] = None,
     target_race_idx: int = 0,
+    race_motors: Optional[Dict[str, object]] = None,
+    race_exhibits: Optional[Dict[str, Optional[float]]] = None,
+    motor_ascending: bool = True,
     w_first: float = 3.5,
     w_second: float = 2.0,
     w_third: float = 1.0,
     w_combo: float = 2.5,
     w_rank: float = 1.0,
+    w_motor: float = 1.0,
+    w_exhibit: float = 12.0,
 ) -> Tuple[List[Dict[str, object]], List[Dict[str, object]]]:
     score_map: Dict[str, float] = {}
     rate3_map: Dict[str, float] = {}
@@ -458,6 +586,27 @@ def predict_sanrentan(
                 0.2,
                 score_map.get(boat_str, 1.0) + RANK_SCORE_MAP[rank_code] * w_rank,
             )
+
+    # モーター番号の順位だけで加点
+    motor_bonuses = compute_motor_rank_bonuses(
+        race_motors=race_motors,
+        w_motor=w_motor,
+        ascending=motor_ascending,
+    )
+    for boat_str, m_bonus in motor_bonuses.items():
+        if m_bonus != 0.0:
+            score_map[boat_str] = max(0.2, score_map.get(boat_str, 1.0) + m_bonus)
+
+    # 展示タイム（秒）による加点
+    if race_exhibits:
+        valid_ex = [v for v in race_exhibits.values() if v is not None and 6.0 <= v <= 7.5]
+        if valid_ex:
+            best_ex = min(valid_ex)
+            for boat_str, e_val in race_exhibits.items():
+                if e_val is not None and 6.0 <= e_val <= 7.5:
+                    gap = max(0.0, e_val - best_ex)
+                    ex_bonus = max(0.0, 0.15 - gap) * w_exhibit
+                    score_map[boat_str] = max(0.2, score_map.get(boat_str, 1.0) + ex_bonus)
 
     ranked_boats = sorted(score_map.items(), key=lambda x: x[1], reverse=True)
     top_boats = [b for b, _ in ranked_boats[:6]]
@@ -586,11 +735,25 @@ def judge_race_hit(
     }
 
 
+def _get_race_motors_dict(venue: str, race_no: int) -> Dict[str, str]:
+    m_cache, _ = _ensure_venue_motor_exhibit_cache(venue)
+    r_map = m_cache.get(race_no, {})
+    return {str(b_no): str(r_map.get(b_no, "")).strip() for b_no in range(1, 7)}
+
+
+def _get_race_exhibits_dict(venue: str, race_no: int) -> Dict[str, Optional[float]]:
+    _, e_cache = _ensure_venue_motor_exhibit_cache(venue)
+    r_map = e_cache.get(race_no, {})
+    return {str(b_no): _parse_float_or_none(r_map.get(b_no, "")) for b_no in range(1, 7)}
+
+
 def build_hit_summary_df(
+    venue: str,
     stats_df: pd.DataFrame,
     combo_cnt: Dict[str, int],
     race_inputs: List[str],
     parsed_race_ranks: List[List[str]],
+    motor_ascending: bool = True,
 ) -> pd.DataFrame:
     summary_rows: List[Dict[str, str]] = []
 
@@ -600,12 +763,16 @@ def build_hit_summary_df(
         if not norm_actual:
             continue
 
+        r_no = r_idx + 1
         fav_r, hole_r = predict_sanrentan(
             stats_df=stats_df,
             combo_cnt=combo_cnt,
             race_inputs=race_inputs,
             parsed_race_ranks=parsed_race_ranks,
             target_race_idx=r_idx,
+            race_motors=_get_race_motors_dict(venue, r_no),
+            race_exhibits=_get_race_exhibits_dict(venue, r_no),
+            motor_ascending=motor_ascending,
         )
         hit = judge_race_hit(norm_actual, fav_r, hole_r)
 
@@ -635,7 +802,7 @@ def build_hit_summary_df(
         hole_top3_str = "、".join([str(x["3連単"]) for x in hole_r]) if hole_r else "-"
 
         summary_rows.append({
-            "レース": f"{r_idx + 1}R",
+            "レース": f"{r_no}R",
             "結果": norm_actual,
             "判定": verdict,
             "本命上位5": fav_top5_str,
@@ -688,6 +855,15 @@ if "bulk_ranks_text" not in st.session_state:
     st.session_state["bulk_ranks_text"] = ""
 
 
+def motor_order_key(venue: str) -> str:
+    return f"motor_order_mode_{venue}"
+
+
+def _is_motor_ascending(venue: str) -> bool:
+    mode_val = st.session_state.get(motor_order_key(venue), "番号が小さい順（昇順）")
+    return mode_val != "番号が大きい順（降順）"
+
+
 def load_session_meta_state(pull_github: bool = True) -> Tuple[str, str, int]:
     default_v = "常滑"
     default_d = pd.Timestamp.today().strftime("%Y-%m-%d")
@@ -735,6 +911,54 @@ def load_session_meta_state(pull_github: bool = True) -> Tuple[str, str, int]:
     return default_v, default_d, default_r
 
 
+def _build_venue_draft_payload(
+    venue: str,
+    race_date: str,
+    bulk_ranks: str,
+    race_inputs: List[str],
+) -> Dict[str, object]:
+    m_cache, e_cache = _ensure_venue_motor_exhibit_cache(venue)
+    return {
+        "date": race_date,
+        "bulk_ranks": bulk_ranks,
+        "races": {
+            COLUMNS[i]: (race_inputs[i] if i < len(race_inputs) else "")
+            for i in range(len(COLUMNS))
+        },
+        "motors": _cache_to_serialized_12x6(m_cache),
+        "exhibits": _cache_to_serialized_12x6(e_cache),
+        "motor_ascending": _is_motor_ascending(venue),
+    }
+
+
+def save_venue_draft(
+    venue: str,
+    race_date: str,
+    bulk_ranks: str,
+    race_inputs: List[str],
+    push_github: bool = False,
+) -> Tuple[bool, str]:
+    store = _load_all_drafts_store(pull_github=push_github)
+    store[venue] = _build_venue_draft_payload(
+        venue=venue,
+        race_date=race_date,
+        bulk_ranks=bulk_ranks,
+        race_inputs=race_inputs,
+    )
+    json_str = json.dumps({"venues": store}, ensure_ascii=False, indent=2)
+
+    ALL_DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    ALL_DRAFTS_PATH.write_text(json_str, encoding="utf-8")
+
+    if push_github:
+        return put_github_file_safe(
+            rel_path=ALL_DRAFTS_REL_PATH,
+            text_content=json_str,
+            commit_msg=f"Update draft ({venue})",
+        )
+    return True, "ローカルの _drafts.json を更新しました。"
+
+
 def sync_all_draft_and_meta_to_github(
     venue: str,
     race_date: str,
@@ -750,14 +974,12 @@ def sync_all_draft_and_meta_to_github(
     cur_races = [st.session_state.get(f"race_{col}", "") for col in COLUMNS]
 
     store = _load_all_drafts_store(pull_github=push_github)
-    store[safe_venue] = {
-        "date": safe_date,
-        "bulk_ranks": cur_ranks,
-        "races": {
-            COLUMNS[i]: (cur_races[i] if i < len(cur_races) else "")
-            for i in range(len(COLUMNS))
-        },
-    }
+    store[safe_venue] = _build_venue_draft_payload(
+        venue=safe_venue,
+        race_date=safe_date,
+        bulk_ranks=cur_ranks,
+        race_inputs=cur_races,
+    )
 
     meta_obj = {
         "last_venue": safe_venue,
@@ -800,15 +1022,27 @@ def clear_venue_draft_and_inputs(
     safe_race = max(1, min(12, int(target_race_no)))
 
     v_cache = _ensure_venue_rank_cache(safe_venue)
+    m_cache, e_cache = _ensure_venue_motor_exhibit_cache(safe_venue)
+
     for r_no in range(1, 13):
         for b_no in range(1, 7):
             v_cache[r_no][b_no] = ""
+            m_cache[r_no][b_no] = ""
+            e_cache[r_no][b_no] = ""
+
             s_key = rank_pick_key(safe_venue, r_no, b_no)
             l_key = light_rank_pick_key(safe_venue, r_no, b_no)
+            mn_key = motor_num_key(safe_venue, r_no, b_no)
+            ex_key = exhibit_pick_key(safe_venue, r_no, b_no)
+
             if s_key in st.session_state:
                 st.session_state[s_key] = ""
             if l_key in st.session_state:
                 st.session_state[l_key] = ""
+            if mn_key in st.session_state:
+                st.session_state[mn_key] = ""
+            if ex_key in st.session_state:
+                st.session_state[ex_key] = ""
 
     st.session_state["bulk_ranks_text"] = ""
 
@@ -838,6 +1072,15 @@ def apply_venue_to_widgets(venue: str, fallback_date: str, pull_github: bool = T
     b_ranks = str(draft["bulk_ranks"])
     st.session_state["race_date"] = d_str
     st.session_state["bulk_ranks_text"] = b_ranks
+
+    m_cache, e_cache = _ensure_venue_motor_exhibit_cache(venue)
+    _apply_serialized_12x6_to_cache(m_cache, draft.get("motors", {}))  # type: ignore[arg-type]
+    _apply_serialized_12x6_to_cache(e_cache, draft.get("exhibits", {}))  # type: ignore[arg-type]
+
+    asc_flag = bool(draft.get("motor_ascending", True))
+    st.session_state[motor_order_key(venue)] = (
+        "番号が小さい順（昇順）" if asc_flag else "番号が大きい順（降順）"
+    )
 
     apply_draft_bulk_text_to_cache(venue, b_ranks)
     cur_r = int(st.session_state.get("target_race_no", 1))
@@ -935,7 +1178,6 @@ def reload_draft_from_github() -> Tuple[bool, str]:
 
 st.title("🚤 競艇当てるくん")
 
-# --- 開催場・ドラフト同期・過去データCSV ---
 selected_venue = st.session_state["selected_venue"]
 
 st.caption("よく使う開催場（切替時に前の開催場ドラフトを GitHub 自動保存）")
@@ -967,6 +1209,7 @@ with st.expander(f"🏟️ 全24場から選ぶ（現在：{selected_venue}）",
 selected_venue = st.session_state["selected_venue"]
 past_df = load_past_df(selected_venue)
 v_cache = _ensure_venue_rank_cache(selected_venue)
+m_cache, e_cache = _ensure_venue_motor_exhibit_cache(selected_venue)
 
 col_v1, col_v2 = st.columns([2, 3])
 with col_v1:
@@ -1043,7 +1286,6 @@ with col_v2:
 with st.expander(f"現在の過去データ（{selected_venue}：{len(past_df)}件）を表示", expanded=False):
     st.dataframe(past_df, width="stretch")
 
-# --- レース切替・ランク選択・レース結果・予想・的中判定・固定グラフ ---
 st.divider()
 
 st.caption("対象レース選択（1R〜12R）")
@@ -1148,6 +1390,56 @@ with st.expander("📋 レース別ランクをリスト選択（省スペース
         st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
         st.rerun()
 
+with st.expander(f"⚙️ モーター番号・展示タイム入力（{target_race_no}R・任意）", expanded=False):
+    st.radio(
+        "モーター番号の順位基準",
+        options=["番号が小さい順（昇順）", "番号が大きい順（降順）"],
+        horizontal=True,
+        key=motor_order_key(selected_venue),
+    )
+    motor_ascending = _is_motor_ascending(selected_venue)
+
+    me_changed = False
+    for boat_no in range(1, 7):
+        c_no, c_ex = st.columns([1, 1.2])
+        mn_key = motor_num_key(selected_venue, target_race_no, boat_no)
+        ex_key = exhibit_pick_key(selected_venue, target_race_no, boat_no)
+
+        cur_m_cached = str(m_cache[target_race_no].get(boat_no, "")).strip()
+        cur_e_cached = str(e_cache[target_race_no].get(boat_no, "")).strip()
+
+        if mn_key not in st.session_state:
+            st.session_state[mn_key] = cur_m_cached
+        if ex_key not in st.session_state:
+            st.session_state[ex_key] = cur_e_cached
+
+        with c_no:
+            no_val = st.text_input(
+                f"{boat_no}号艇 モーター番号",
+                key=mn_key,
+                placeholder="例: 24",
+            ).strip()
+        with c_ex:
+            ex_val = st.text_input(
+                f"{boat_no}号艇 展示タイム(秒)",
+                key=ex_key,
+                placeholder="例: 6.72",
+            ).strip()
+
+        if no_val != cur_m_cached:
+            m_cache[target_race_no][boat_no] = no_val
+            me_changed = True
+        if ex_val != cur_e_cached:
+            e_cache[target_race_no][boat_no] = ex_val
+            me_changed = True
+
+    if me_changed:
+        st.rerun()
+
+motor_ascending = _is_motor_ascending(selected_venue)
+current_race_motors: Dict[str, object] = _get_race_motors_dict(selected_venue, target_race_no)
+current_race_exhibits: Dict[str, Optional[float]] = _get_race_exhibits_dict(selected_venue, target_race_no)
+
 parsed_race_ranks = cache_to_matrix(selected_venue)
 st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
 
@@ -1173,6 +1465,9 @@ favorites, dark_horses = predict_sanrentan(
     race_inputs=race_inputs,
     parsed_race_ranks=parsed_race_ranks,
     target_race_idx=target_race_idx,
+    race_motors=current_race_motors,
+    race_exhibits=current_race_exhibits,
+    motor_ascending=motor_ascending,
 )
 
 st.subheader(f"🔎 予想結果：{target_race_no}R")
@@ -1223,10 +1518,12 @@ else:
 
 st.markdown("#### 📋 1R〜12R 的中・不的中一覧（結果入力済み）")
 hit_summary_df = build_hit_summary_df(
+    venue=selected_venue,
     stats_df=stats_df,
     combo_cnt=combo_cnt,
     race_inputs=race_inputs,
     parsed_race_ranks=parsed_race_ranks,
+    motor_ascending=motor_ascending,
 )
 if not hit_summary_df.empty:
     st.dataframe(hit_summary_df, width="stretch", hide_index=True)
@@ -1274,7 +1571,6 @@ if not stats_df.empty and int(stats_df["3連対数"].sum()) > 0:
 else:
     st.info("過去データが蓄積されると、艇番別の着順グラフと3連率グラフが表示されます。")
 
-# --- 過去データへの足し算と GitHub 自動保存＋ドラフト初期化 ---
 st.divider()
 st.subheader("➕ 過去データに足し算（GitHub 自動保存）")
 if st.button("➕ 入力したレース結果を過去データに足し算して保存", type="primary"):
