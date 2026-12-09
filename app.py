@@ -2,6 +2,7 @@
 import base64
 import json
 import os
+import re
 from io import StringIO
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -35,6 +36,8 @@ COLUMNS: List[str] = [
     "r1", "r2", "r3", "r4", "r5", "r6",
     "r7", "r8", "r9", "r10", "r11", "r12",
 ]
+
+RANK_CHOICES: List[str] = ["", "A1", "A2", "B1", "B2"]
 
 RANK_SCORE_MAP: Dict[str, float] = {
     "A1": 4.0,
@@ -238,7 +241,6 @@ def save_venue_draft(
     race_inputs: List[str],
     push_github: bool = False,
 ) -> Tuple[bool, str]:
-    # GitHub同期時は直前の最新リモートを取得してから該当開催場のみマージする
     store = _load_all_drafts_store(pull_github=push_github)
     store[venue] = {
         "date": race_date,
@@ -275,21 +277,89 @@ def normalize_sanrentan(val: str) -> str:
 
 def parse_bulk_ranks(text: str) -> List[List[str]]:
     parsed_races: List[List[str]] = []
-    valid_ranks = set(RANK_SCORE_MAP.keys())
+    digit_map = {"1": "A1", "2": "A2", "3": "B1", "4": "B2"}
+
     for line in str(text).splitlines():
-        line = line.strip()
-        if not line:
+        raw_line = line.strip()
+        if not raw_line:
             continue
-        tokens = [
-            tok.strip().upper()
-            for tok in line.replace(",", " ").replace("/", " ").replace("-", " ").split()
-            if tok.strip()
-        ]
-        row_ranks = [t if t in valid_ranks else "" for t in tokens[:6]]
+
+        tokens = re.findall(r"(?i)\b(?:A1|A2|B1|B2)\b", raw_line)
+        if not tokens:
+            compact = re.sub(r"[\s,/\-・]+", "", raw_line).upper()
+            matched_pairs = re.findall(r"A1|A2|B1|B2", compact)
+            if matched_pairs:
+                tokens = matched_pairs
+            elif len(compact) == 6 and all(ch in digit_map for ch in compact):
+                tokens = [digit_map[ch] for ch in compact]
+            else:
+                parts = [
+                    p.strip().upper()
+                    for p in raw_line.replace(",", " ").replace("/", " ").replace("-", " ").split()
+                    if p.strip()
+                ]
+                tokens = [p if p in RANK_SCORE_MAP else "" for p in parts[:6]]
+
+        row_ranks = [t.upper() if t.upper() in RANK_SCORE_MAP else "" for t in tokens[:6]]
         while len(row_ranks) < 6:
             row_ranks.append("")
         parsed_races.append(row_ranks)
+
     return parsed_races
+
+
+def rank_pick_key(venue: str, race_no: int, boat_no: int) -> str:
+    return f"rank_pick_{venue}_{race_no}R_{boat_no}号艇"
+
+
+def collect_rank_matrix_from_session(
+    venue: str,
+    fallback_bulk_ranks: str = "",
+) -> List[List[str]]:
+    parsed_fallback = parse_bulk_ranks(fallback_bulk_ranks)
+    matrix: List[List[str]] = []
+    for r_idx in range(12):
+        r_no = r_idx + 1
+        row: List[str] = []
+        for b_idx in range(6):
+            b_no = b_idx + 1
+            val = str(st.session_state.get(rank_pick_key(venue, r_no, b_no), "")).strip().upper()
+            if not val and r_idx < len(parsed_fallback) and b_idx < len(parsed_fallback[r_idx]):
+                val = str(parsed_fallback[r_idx][b_idx]).strip().upper()
+            row.append(val if val in RANK_SCORE_MAP else "")
+        matrix.append(row)
+    return matrix
+
+
+def rank_matrix_to_bulk_text(matrix: List[List[str]]) -> str:
+    lines: List[str] = []
+    for row in matrix:
+        if any(cell in RANK_SCORE_MAP for cell in row):
+            lines.append(" ".join([cell if cell in RANK_SCORE_MAP else "-" for cell in row[:6]]))
+        else:
+            lines.append("")
+    while lines and lines[-1] == "":
+        lines.pop()
+    return "\n".join(lines)
+
+
+def apply_bulk_ranks_to_session(venue: str, bulk_ranks_text: str) -> List[List[str]]:
+    parsed = parse_bulk_ranks(bulk_ranks_text)
+    matrix: List[List[str]] = []
+    for r_idx in range(12):
+        r_no = r_idx + 1
+        row: List[str] = []
+        for b_idx in range(6):
+            b_no = b_idx + 1
+            val = ""
+            if r_idx < len(parsed) and b_idx < len(parsed[r_idx]):
+                cand = str(parsed[r_idx][b_idx]).strip().upper()
+                if cand in RANK_SCORE_MAP:
+                    val = cand
+            st.session_state[rank_pick_key(venue, r_no, b_no)] = val
+            row.append(val)
+        matrix.append(row)
+    return matrix
 
 
 def get_race_rank_map(
@@ -521,7 +591,7 @@ def apply_venue_to_widgets(venue: str, fallback_date: str, pull_github: bool = T
     b_ranks = str(draft["bulk_ranks"])
     st.session_state["race_date"] = d_str
     st.session_state["bulk_ranks_text"] = b_ranks
-    st.session_state["bulk_ranks_textarea"] = b_ranks
+    apply_bulk_ranks_to_session(venue, b_ranks)
     races_map: Dict[str, str] = draft["races"]  # type: ignore[assignment]
     for col in COLUMNS:
         st.session_state[f"race_{col}"] = str(races_map.get(col, ""))
@@ -541,11 +611,14 @@ def _set_target_race(race_num: int) -> None:
 
 
 def _collect_current_inputs() -> Tuple[str, str, List[str]]:
+    cur_venue = st.session_state.get("selected_venue", "常滑")
     cur_date = st.session_state.get("race_date", default_today)
-    cur_ranks = st.session_state.get(
-        "bulk_ranks_textarea",
-        st.session_state.get("bulk_ranks_text", ""),
+    matrix = collect_rank_matrix_from_session(
+        venue=cur_venue,
+        fallback_bulk_ranks=st.session_state.get("bulk_ranks_text", ""),
     )
+    cur_ranks = rank_matrix_to_bulk_text(matrix)
+    st.session_state["bulk_ranks_text"] = cur_ranks
     cur_races = [st.session_state.get(f"race_{col}", "") for col in COLUMNS]
     return cur_date, cur_ranks, cur_races
 
@@ -684,35 +757,74 @@ with col_v2:
 with st.expander(f"現在の過去データ（{selected_venue}：{len(past_df)}件）を表示", expanded=False):
     st.dataframe(past_df, width="stretch")
 
-# --- 第2章：ランク一括入力・レース結果（r1〜r12）・12R一覧連動・予想・グラフ ---
-st.header("第2章：出場選手ランク一括入力・1R〜12R一覧連動・3連単予想")
+# --- 第2章：リスト選択ランク・レース結果（r1〜r12）・12R一覧連動・予想・グラフ ---
+st.header("第2章：出場選手ランク選択・1R〜12R一覧連動・3連単予想")
 
-st.subheader("🏅 出場選手ランクの一括入力（1行＝1レース：1〜6号艇）")
-bulk_ranks_text = st.text_area(
-    "A1 / A2 / B1 / B2 をスペース・カンマ・スラッシュ・ハイフン区切りで1行に6艇分を入力（上から1R〜12R対応）",
-    value=st.session_state["bulk_ranks_text"],
-    height=130,
-    placeholder="例:\nA1 B1 B1 A2 B2 B1\nA2 A1 B1 B2 B1 B2",
-    key="bulk_ranks_textarea",
+target_race_no = int(st.session_state["target_race_no"])
+target_race_idx = target_race_no - 1
+
+st.subheader(f"🏅 選手ランク選択（{target_race_no}R・1〜6号艇リスト）")
+rank_pick_cols = st.columns(3)
+
+current_race_ranks: List[str] = []
+for boat_idx in range(6):
+    boat_no = boat_idx + 1
+    s_key = rank_pick_key(selected_venue, target_race_no, boat_no)
+    if s_key not in st.session_state:
+        st.session_state[s_key] = ""
+    with rank_pick_cols[boat_idx % 3]:
+        picked = st.selectbox(
+            f"{boat_no}号艇",
+            options=RANK_CHOICES,
+            key=s_key,
+        )
+        current_race_ranks.append(picked)
+
+parsed_race_ranks = collect_rank_matrix_from_session(
+    venue=selected_venue,
+    fallback_bulk_ranks=st.session_state.get("bulk_ranks_text", ""),
 )
-st.session_state["bulk_ranks_text"] = bulk_ranks_text
-parsed_race_ranks = parse_bulk_ranks(bulk_ranks_text)
+parsed_race_ranks[target_race_idx] = current_race_ranks
+st.session_state["bulk_ranks_text"] = rank_matrix_to_bulk_text(parsed_race_ranks)
 
-if parsed_race_ranks:
-    with st.expander("パース済みランク表（1〜6号艇）を確認", expanded=False):
-        preview_rows = [
-            {
-                "レース": f"{r_idx + 1}R",
-                "1号艇": r_list[0],
-                "2号艇": r_list[1],
-                "3号艇": r_list[2],
-                "4号艇": r_list[3],
-                "5号艇": r_list[4],
-                "6号艇": r_list[5],
-            }
-            for r_idx, r_list in enumerate(parsed_race_ranks)
-        ]
-        st.dataframe(pd.DataFrame(preview_rows), width="stretch", hide_index=True)
+with st.expander("📋 全12レースのランク一覧・リスト編集（1〜6号艇）", expanded=False):
+    grid_rows = []
+    for r_num in range(1, 13):
+        row_dict = {"レース": f"{r_num}R"}
+        for b_no in range(1, 7):
+            row_dict[f"{b_no}号艇"] = parsed_race_ranks[r_num - 1][b_no - 1]
+        grid_rows.append(row_dict)
+
+    edited_grid = st.data_editor(
+        pd.DataFrame(grid_rows),
+        hide_index=True,
+        width="stretch",
+        key=f"rank_grid_{selected_venue}",
+        column_config={
+            "レース": st.column_config.TextColumn("レース", disabled=True),
+            **{
+                f"{b_no}号艇": st.column_config.SelectboxColumn(
+                    f"{b_no}号艇",
+                    options=RANK_CHOICES,
+                    required=False,
+                )
+                for b_no in range(1, 7)
+            },
+        },
+    )
+
+    grid_changed = False
+    for idx_r, r_row in edited_grid.iterrows():
+        for b_no in range(1, 7):
+            val = str(r_row.get(f"{b_no}号艇") or "").strip().upper()
+            clean_val = val if val in RANK_SCORE_MAP else ""
+            if parsed_race_ranks[idx_r][b_no - 1] != clean_val:
+                parsed_race_ranks[idx_r][b_no - 1] = clean_val
+                st.session_state[rank_pick_key(selected_venue, idx_r + 1, b_no)] = clean_val
+                grid_changed = True
+    if grid_changed:
+        st.session_state["bulk_ranks_text"] = rank_matrix_to_bulk_text(parsed_race_ranks)
+        st.rerun()
 
 st.subheader("📝 レース結果入力（r1〜r12）")
 race_inputs: List[str] = []
