@@ -757,7 +757,7 @@ with col_v2:
 with st.expander(f"現在の過去データ（{selected_venue}：{len(past_df)}件）を表示", expanded=False):
     st.dataframe(past_df, width="stretch")
 
-# --- 第2章：選択中レース＆全12レース選択式ランク・レース結果（r1〜r12）・12R一覧連動・予想・グラフ ---
+# --- 第2章：選択中レース＆軽量化レース別ランク選択・レース結果・12R一覧連動・予想・グラフ ---
 st.header("第2章：出場選手ランク選択・1R〜12R一覧連動・3連単予想")
 
 target_race_no = int(st.session_state["target_race_no"])
@@ -787,46 +787,43 @@ parsed_race_ranks = collect_rank_matrix_from_session(
 parsed_race_ranks[target_race_idx] = current_race_ranks
 st.session_state["bulk_ranks_text"] = rank_matrix_to_bulk_text(parsed_race_ranks)
 
-with st.expander("📋 全12レースのランクを選択式で一括設定（1R〜12R × 1〜6号艇）", expanded=False):
-    st.caption("各レースの1〜6号艇をリストから選択できます。プリセットで一括セットしてから差分を調整すると便利です。")
-
-    preset_cols = st.columns(5)
-    preset_choices = ["A1", "A2", "B1", "B2", ""]
-    preset_labels = ["全枠 A1", "全枠 A2", "全枠 B1", "全枠 B2", "全枠クリア"]
-    for p_idx, p_val in enumerate(preset_choices):
-        with preset_cols[p_idx]:
-            if st.button(
-                preset_labels[p_idx],
-                key=f"preset_all_ranks_{selected_venue}_{p_idx}",
-                width="stretch",
-            ):
+with st.expander("📋 レース別ランクをリスト選択（省スペース・軽量）", expanded=False):
+    p_cols = st.columns(4)
+    p_items = [("全A1", "A1"), ("全A2", "A2"), ("全B1", "B1"), ("クリア", "")]
+    for idx, (lbl, val) in enumerate(p_items):
+        with p_cols[idx]:
+            if st.button(lbl, key=f"light_preset_{selected_venue}_{idx}", width="stretch"):
                 for r_no in range(1, 13):
                     for b_no in range(1, 7):
-                        st.session_state[rank_pick_key(selected_venue, r_no, b_no)] = p_val
+                        st.session_state[rank_pick_key(selected_venue, r_no, b_no)] = val
                 st.session_state["bulk_ranks_text"] = rank_matrix_to_bulk_text(
                     collect_rank_matrix_from_session(selected_venue)
                 )
                 st.rerun()
 
-    for r_no in range(1, 13):
-        st.markdown(f"**{r_no}R**")
-        r_cols = st.columns(6)
-        for b_no in range(1, 7):
-            s_key = rank_pick_key(selected_venue, r_no, b_no)
-            if s_key not in st.session_state:
-                st.session_state[s_key] = ""
-            with r_cols[b_no - 1]:
-                st.selectbox(
-                    f"{b_no}艇",
-                    options=RANK_CHOICES,
-                    key=s_key,
-                )
-
-    parsed_race_ranks = collect_rank_matrix_from_session(
-        venue=selected_venue,
-        fallback_bulk_ranks=st.session_state.get("bulk_ranks_text", ""),
+    edit_r_no = st.selectbox(
+        "編集するレース",
+        options=list(range(1, 13)),
+        format_func=lambda n: f"{n}R",
+        key=f"light_edit_race_{selected_venue}",
     )
-    st.session_state["bulk_ranks_text"] = rank_matrix_to_bulk_text(parsed_race_ranks)
+
+    r_cols = st.columns(3)
+    for b_no in range(1, 7):
+        m_key = rank_pick_key(selected_venue, edit_r_no, b_no)
+        l_key = f"light_rank_{selected_venue}_{edit_r_no}R_{b_no}艇"
+        cur_val = st.session_state.get(m_key, "")
+        if cur_val not in RANK_CHOICES:
+            cur_val = ""
+        st.session_state[l_key] = cur_val
+        with r_cols[(b_no - 1) % 3]:
+            picked = st.selectbox(f"{b_no}号艇", options=RANK_CHOICES, key=l_key)
+            if picked != cur_val:
+                st.session_state[m_key] = picked
+                st.session_state["bulk_ranks_text"] = rank_matrix_to_bulk_text(
+                    collect_rank_matrix_from_session(selected_venue)
+                )
+                st.rerun()
 
 st.subheader("📝 レース結果入力（r1〜r12）")
 race_inputs: List[str] = []
