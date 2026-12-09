@@ -548,6 +548,14 @@ st.markdown(
         touch-action: pan-y !important;
         user-select: none !important;
         -webkit-user-select: none !important;
+        -webkit-touch-callout: none !important;
+    }
+    #vg-tooltip-element,
+    .vg-tooltip {
+        display: none !important;
+        opacity: 0 !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
     }
     </style>
     """,
@@ -898,11 +906,6 @@ if not stats_df.empty and int(stats_df["3連対数"].sum()) > 0:
                 y=alt.Y("回数:Q", title="回数"),
                 color=alt.Color("着順:N", title="着順"),
                 xOffset="着順:N",
-                tooltip=[
-                    alt.Tooltip("艇番:N", title="艇番"),
-                    alt.Tooltip("着順:N", title="着順"),
-                    alt.Tooltip("回数:Q", title="回数"),
-                ],
             )
             .properties(height=240)
         )
@@ -916,10 +919,6 @@ if not stats_df.empty and int(stats_df["3連対数"].sum()) > 0:
             .encode(
                 x=alt.X("艇番:N", sort=None, title="艇番", axis=alt.Axis(labelAngle=0)),
                 y=alt.Y("3連率(%):Q", title="3連率(%)"),
-                tooltip=[
-                    alt.Tooltip("艇番:N", title="艇番"),
-                    alt.Tooltip("3連率(%):Q", title="3連率(%)"),
-                ],
             )
             .properties(height=240)
         )
