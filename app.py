@@ -296,7 +296,7 @@ def _ensure_venue_rank_cache(venue: str) -> Dict[int, Dict[int, str]]:
     return cache_all[venue]
 
 
-def _sync_cache_to_widget_keys(venue: str, race_no: int) -> None:
+def _sync_race_keys_from_cache(venue: str, race_no: int) -> None:
     v_cache = _ensure_venue_rank_cache(venue)
     r_map = v_cache.get(race_no, {b_no: "" for b_no in range(1, 7)})
     for b_no in range(1, 7):
@@ -553,6 +553,10 @@ st.markdown(
         visibility: hidden !important;
         pointer-events: none !important;
     }
+    div[data-testid="stRadio"] > div[role="radiogroup"] {
+        flex-wrap: wrap !important;
+        gap: 6px !important;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -579,7 +583,7 @@ def apply_venue_to_widgets(venue: str, fallback_date: str, pull_github: bool = T
 
     apply_draft_bulk_text_to_cache(venue, b_ranks)
     cur_r = int(st.session_state.get("target_race_no", 1))
-    _sync_cache_to_widget_keys(venue, cur_r)
+    _sync_race_keys_from_cache(venue, cur_r)
 
     races_map: Dict[str, str] = draft["races"]  # type: ignore[assignment]
     for col in COLUMNS:
@@ -609,14 +613,14 @@ if "_pending_preset_rank" in st.session_state:
 if st.session_state.pop("_pending_upper_sync", False):
     cur_v_u = st.session_state.get("selected_venue", "常滑")
     cur_r_u = int(st.session_state.get("target_race_no", 1))
-    _sync_cache_to_widget_keys(cur_v_u, cur_r_u)
+    _sync_race_keys_from_cache(cur_v_u, cur_r_u)
 
 
 def _set_target_race(race_num: int) -> None:
     new_r = max(1, min(12, int(race_num)))
     st.session_state["target_race_no"] = new_r
     cur_v = st.session_state.get("selected_venue", "常滑")
-    _sync_cache_to_widget_keys(cur_v, new_r)
+    _sync_race_keys_from_cache(cur_v, new_r)
 
 
 def _collect_current_inputs() -> Tuple[str, str, List[str]]:
@@ -821,12 +825,24 @@ with st.expander("📋 レース別ランクをリスト選択（省スペース
                 st.session_state["_pending_preset_rank"] = val
                 st.rerun()
 
-    edit_r_no = st.selectbox(
+    st.caption("編集するレース（iPhoneでもタップしやすい横並び選択）")
+    edit_r_no = st.radio(
         "編集するレース",
         options=list(range(1, 13)),
         format_func=lambda n: f"{n}R",
+        horizontal=True,
+        label_visibility="collapsed",
         key=f"light_edit_race_{selected_venue}",
     )
+
+    prev_edit_r = st.session_state.get(f"_prev_edit_r_{selected_venue}")
+    if prev_edit_r != edit_r_no:
+        st.session_state[f"_prev_edit_r_{selected_venue}"] = edit_r_no
+        for b_init in range(1, 7):
+            c_init = str(v_cache[edit_r_no].get(b_init, "")).strip().upper()
+            st.session_state[light_rank_pick_key(selected_venue, edit_r_no, b_init)] = (
+                c_init if c_init in RANK_CHOICES else ""
+            )
 
     lower_pair_cols = st.columns(2)
     lower_changed = False
