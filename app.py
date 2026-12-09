@@ -789,6 +789,49 @@ def sync_all_draft_and_meta_to_github(
     return True, "ローカルに保存しました。"
 
 
+def clear_venue_draft_and_inputs(
+    venue: str,
+    race_date: str,
+    target_race_no: int = 1,
+    push_github: bool = True,
+) -> Tuple[bool, str]:
+    safe_venue = venue if venue in VENUES else "常滑"
+    safe_date = str(race_date).strip() or pd.Timestamp.today().strftime("%Y-%m-%d")
+    safe_race = max(1, min(12, int(target_race_no)))
+
+    v_cache = _ensure_venue_rank_cache(safe_venue)
+    for r_no in range(1, 13):
+        for b_no in range(1, 7):
+            v_cache[r_no][b_no] = ""
+            s_key = rank_pick_key(safe_venue, r_no, b_no)
+            l_key = light_rank_pick_key(safe_venue, r_no, b_no)
+            if s_key in st.session_state:
+                st.session_state[s_key] = ""
+            if l_key in st.session_state:
+                st.session_state[l_key] = ""
+
+    st.session_state["bulk_ranks_text"] = ""
+
+    empty_races = ["" for _ in COLUMNS]
+    for col in COLUMNS:
+        st.session_state[f"race_{col}"] = ""
+
+    ok_d, msg_d = save_venue_draft(
+        venue=safe_venue,
+        race_date=safe_date,
+        bulk_ranks="",
+        race_inputs=empty_races,
+        push_github=push_github,
+    )
+    sync_all_draft_and_meta_to_github(
+        venue=safe_venue,
+        race_date=safe_date,
+        target_race_no=safe_race,
+        push_github=False,
+    )
+    return ok_d, msg_d
+
+
 def apply_venue_to_widgets(venue: str, fallback_date: str, pull_github: bool = True) -> None:
     draft = load_venue_draft(venue, fallback_date, pull_github=pull_github)
     d_str = str(draft["date"] or fallback_date)
@@ -1235,7 +1278,7 @@ if not stats_df.empty and int(stats_df["3連対数"].sum()) > 0:
 else:
     st.info("過去データが蓄積されると、艇番別の着順グラフと3連率グラフが表示されます。")
 
-# --- 第3章：過去データへの足し算と GitHub 自動保存 ---
+# --- 第3章：過去データへの足し算と GitHub 自動保存＋ドラフト初期化 ---
 st.header("第3章：過去データに足し算（GitHub 自動保存）")
 if st.button("➕ 入力したレース結果を過去データに足し算して保存", type="primary"):
     new_rows = []
@@ -1253,14 +1296,24 @@ if st.button("➕ 入力したレース結果を過去データに足し算し�
         st.warning("有効な3連単データ（例: 1-2-3 または 123）が1件も入力されていません。")
     else:
         updated_df = pd.concat([past_df, pd.DataFrame(new_rows)], ignore_index=True)
-        ok, msg = save_past_df(selected_venue, updated_df)
-        st.session_state["last_save_status"] = (ok, msg, len(new_rows))
+        ok_csv, msg_csv = save_past_df(selected_venue, updated_df)
+        ok_clr, msg_clr = clear_venue_draft_and_inputs(
+            venue=selected_venue,
+            race_date=race_date,
+            target_race_no=target_race_no,
+            push_github=True,
+        )
+        st.session_state["last_save_status"] = (
+            ok_csv and ok_clr,
+            f"{msg_csv} / ドラフト初期化：{msg_clr}",
+            len(new_rows),
+        )
         st.rerun()
 
 if "last_save_status" in st.session_state:
     ok, msg, added_cnt = st.session_state["last_save_status"]
     if ok:
-        st.success(f"{added_cnt}件を過去データに足し算しました。{msg}")
+        st.success(f"{added_cnt}件を過去データに足し算し、ドラフトを空にしました。{msg}")
     else:
-        st.error(f"{added_cnt}件をローカルに足し算しましたが、GitHub 同期で問題が起きました：{msg}")
+        st.error(f"{added_cnt}件を足し算しましたが、保存・同期で問題が起きました：{msg}")
 # ==================== [3/3 END] ====================
