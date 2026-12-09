@@ -307,16 +307,6 @@ def _sync_cache_to_widget_keys(venue: str, race_no: int) -> None:
         st.session_state[light_rank_pick_key(venue, race_no, b_no)] = val
 
 
-def _sync_cache_to_light_widget_keys(venue: str, race_no: int) -> None:
-    v_cache = _ensure_venue_rank_cache(venue)
-    r_map = v_cache.get(race_no, {b_no: "" for b_no in range(1, 7)})
-    for b_no in range(1, 7):
-        val = str(r_map.get(b_no, "")).strip().upper()
-        if val not in RANK_CHOICES:
-            val = ""
-        st.session_state[light_rank_pick_key(venue, race_no, b_no)] = val
-
-
 def cache_to_matrix(venue: str) -> List[List[str]]:
     v_cache = _ensure_venue_rank_cache(venue)
     matrix: List[List[str]] = []
@@ -604,11 +594,17 @@ if "_draft_initialized" not in st.session_state:
         pull_github=True,
     )
 
-# ウィジェット生成前に保留中の同期を反映
-if st.session_state.pop("_pending_cache_sync", False):
-    cur_v_sync = st.session_state.get("selected_venue", "常滑")
-    cur_r_sync = int(st.session_state.get("target_race_no", 1))
-    _sync_cache_to_widget_keys(cur_v_sync, cur_r_sync)
+# ウィジェット生成前に保留プリセットを安全に反映（全キーを一括更新）
+if "_pending_preset_rank" in st.session_state:
+    p_val = str(st.session_state.pop("_pending_preset_rank"))
+    cur_v_p = st.session_state.get("selected_venue", "常滑")
+    p_cache = _ensure_venue_rank_cache(cur_v_p)
+    for r_i in range(1, 13):
+        for b_i in range(1, 7):
+            p_cache[r_i][b_i] = p_val
+            st.session_state[rank_pick_key(cur_v_p, r_i, b_i)] = p_val
+            st.session_state[light_rank_pick_key(cur_v_p, r_i, b_i)] = p_val
+    st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(cur_v_p)
 
 
 def _set_target_race(race_num: int) -> None:
@@ -781,28 +777,33 @@ for r_num in range(1, 13):
 
 target_race_no = int(st.session_state["target_race_no"])
 target_race_idx = target_race_no - 1
-_sync_cache_to_widget_keys(selected_venue, target_race_no)
 
 st.subheader(f"🏅 選手ランク選択（{target_race_no}R・1〜6号艇リスト）")
 upper_pair_cols = st.columns(2)
-race_changed_upper = False
+upper_changed = False
 
 for col_idx, boat_range in enumerate([range(1, 4), range(4, 7)]):
     with upper_pair_cols[col_idx]:
         for boat_no in boat_range:
             s_key = rank_pick_key(selected_venue, target_race_no, boat_no)
-            prev_val = v_cache[target_race_no].get(boat_no, "")
+            l_key = light_rank_pick_key(selected_venue, target_race_no, boat_no)
+            cached_val = str(v_cache[target_race_no].get(boat_no, "")).strip().upper()
+            if cached_val not in RANK_CHOICES:
+                cached_val = ""
+            if s_key not in st.session_state:
+                st.session_state[s_key] = cached_val
+
             picked = st.selectbox(
                 f"{boat_no}号艇",
                 options=RANK_CHOICES,
                 key=s_key,
             )
-            if picked != prev_val:
+            if picked != cached_val:
                 v_cache[target_race_no][boat_no] = picked
-                st.session_state[light_rank_pick_key(selected_venue, target_race_no, boat_no)] = picked
-                race_changed_upper = True
+                st.session_state[l_key] = picked
+                upper_changed = True
 
-if race_changed_upper:
+if upper_changed:
     st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
     st.rerun()
 
@@ -812,11 +813,7 @@ with st.expander("📋 レース別ランクをリスト選択（省スペース
     for idx, (lbl, val) in enumerate(p_items):
         with p_cols[idx]:
             if st.button(lbl, key=f"light_preset_{selected_venue}_{idx}", width="stretch"):
-                for r_no in range(1, 13):
-                    for b_no in range(1, 7):
-                        v_cache[r_no][b_no] = val
-                st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
-                st.session_state["_pending_cache_sync"] = True
+                st.session_state["_pending_preset_rank"] = val
                 st.rerun()
 
     edit_r_no = st.selectbox(
@@ -825,26 +822,32 @@ with st.expander("📋 レース別ランクをリスト選択（省スペース
         format_func=lambda n: f"{n}R",
         key=f"light_edit_race_{selected_venue}",
     )
-    _sync_cache_to_light_widget_keys(selected_venue, edit_r_no)
 
     lower_pair_cols = st.columns(2)
-    race_changed_lower = False
+    lower_changed = False
+
     for col_idx, boat_range in enumerate([range(1, 4), range(4, 7)]):
         with lower_pair_cols[col_idx]:
             for b_no in boat_range:
+                m_key = rank_pick_key(selected_venue, edit_r_no, b_no)
                 l_key = light_rank_pick_key(selected_venue, edit_r_no, b_no)
-                prev_val = v_cache[edit_r_no].get(b_no, "")
+                cached_val = str(v_cache[edit_r_no].get(b_no, "")).strip().upper()
+                if cached_val not in RANK_CHOICES:
+                    cached_val = ""
+                if l_key not in st.session_state:
+                    st.session_state[l_key] = cached_val
+
                 picked = st.selectbox(
                     f"{b_no}号艇",
                     options=RANK_CHOICES,
                     key=l_key,
                 )
-                if picked != prev_val:
+                if picked != cached_val:
                     v_cache[edit_r_no][b_no] = picked
-                    st.session_state["_pending_cache_sync"] = True
-                    race_changed_lower = True
+                    st.session_state[m_key] = picked
+                    lower_changed = True
 
-    if race_changed_lower:
+    if lower_changed:
         st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
         st.rerun()
 
