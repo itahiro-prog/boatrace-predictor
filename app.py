@@ -52,6 +52,38 @@ RANK_SCORE_MAP: Dict[str, float] = {
 MOTOR_ORDER_BONUSES: List[float] = [3.0, 2.2, 1.5, 0.8, 0.2, 0.0]
 
 
+def sanitize_guest_id(raw_id: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_-]", "", str(raw_id or "").strip())
+    return cleaned[:24]
+
+
+def get_active_guest_id() -> str:
+    return sanitize_guest_id(str(st.session_state.get("guest_id", "yoko")))
+
+
+def get_draft_paths(guest_id: Optional[str] = None) -> Tuple[Path, str]:
+    gid = sanitize_guest_id(get_active_guest_id() if guest_id is None else guest_id)
+    if gid:
+        rel = f"venues/guests/{gid}/_drafts.json"
+        return Path(rel), rel
+    return ALL_DRAFTS_PATH, ALL_DRAFTS_REL_PATH
+
+
+def get_last_state_path(guest_id: Optional[str] = None) -> Path:
+    gid = sanitize_guest_id(get_active_guest_id() if guest_id is None else guest_id)
+    if gid:
+        return Path(f"venues/guests/{gid}/_last_state.json")
+    return LAST_STATE_PATH
+
+
+def get_venue_csv_paths(venue: str, guest_id: Optional[str] = None) -> Tuple[Path, str]:
+    gid = sanitize_guest_id(get_active_guest_id() if guest_id is None else guest_id)
+    if gid:
+        rel = f"venues/guests/{gid}/{venue}.csv"
+        return Path(rel), rel
+    return PAST_DATA_DIR / f"{venue}.csv", f"venues/{venue}.csv"
+
+
 def _get_secret(key: str, default: str = "") -> str:
     try:
         if key in st.secrets:
@@ -136,8 +168,8 @@ def put_github_file_safe(
     return False, "GitHub 保存時に競合が発生しました。時間をおいて再度お試しください。"
 
 
-def sync_csv_to_github(venue: str, df: pd.DataFrame) -> Tuple[bool, str]:
-    rel_path = f"venues/{venue}.csv"
+def sync_csv_to_github(venue: str, df: pd.DataFrame, guest_id: Optional[str] = None) -> Tuple[bool, str]:
+    _, rel_path = get_venue_csv_paths(venue, guest_id)
     csv_buf = StringIO()
     df.to_csv(csv_buf, index=False, encoding="utf-8-sig")
     return put_github_file_safe(
@@ -155,30 +187,44 @@ def past_csv_path(venue: str) -> Path:
     return PAST_DATA_DIR / f"{venue}.csv"
 
 
-def load_past_df(venue: str) -> pd.DataFrame:
-    path = past_csv_path(venue)
-    if path.exists():
-        try:
-            df = pd.read_csv(path, dtype=str).fillna("")
-            for col in ["date", "race_no", "sanrentan", "raw_input"]:
-                if col not in df.columns:
-                    df[col] = ""
-            return df[["date", "race_no", "sanrentan", "raw_input"]]
-        except Exception:
-            pass
+def load_past_df(venue: str, guest_id: Optional[str] = None) -> pd.DataFrame:
+    gid = sanitize_guest_id(get_active_guest_id() if guest_id is None else guest_id)
+    candidate_paths: List[Path] = []
+    if gid:
+        g_path, _ = get_venue_csv_paths(venue, gid)
+        candidate_paths.append(g_path)
+    candidate_paths.append(past_csv_path(venue))
+
+    for path in candidate_paths:
+        if path.exists():
+            try:
+                df = pd.read_csv(path, dtype=str).fillna("")
+                for col in ["date", "race_no", "sanrentan", "raw_input"]:
+                    if col not in df.columns:
+                        df[col] = ""
+                return df[["date", "race_no", "sanrentan", "raw_input"]]
+            except Exception:
+                pass
     return empty_past_df()
 
 
-def save_past_df(venue: str, df: pd.DataFrame) -> Tuple[bool, str]:
-    path = past_csv_path(venue)
-    path.parent.mkdir(parents=True, exist_ok=True)
+def save_past_df(
+    venue: str,
+    df: pd.DataFrame,
+    guest_id: Optional[str] = None,
+    push_github: bool = True,
+) -> Tuple[bool, str]:
+    local_path, _ = get_venue_csv_paths(venue, guest_id)
+    local_path.parent.mkdir(parents=True, exist_ok=True)
     clean_df = df.copy()
     for col in ["date", "race_no", "sanrentan", "raw_input"]:
         if col not in clean_df.columns:
             clean_df[col] = ""
     clean_df = clean_df[["date", "race_no", "sanrentan", "raw_input"]].fillna("")
-    clean_df.to_csv(path, index=False, encoding="utf-8-sig")
-    return sync_csv_to_github(venue, clean_df)
+    clean_df.to_csv(local_path, index=False, encoding="utf-8-sig")
+    if not push_github:
+        return True, f"ローカル（{local_path}）に保存しました。"
+    return sync_csv_to_github(venue, clean_df, guest_id=guest_id)
 # ==================== [1/3 END] ====================
 
 # ==================== [2/3 START] ====================
@@ -231,18 +277,22 @@ def _normalize_single_draft(raw_obj: object, default_date: str) -> Dict[str, obj
     return base
 
 
-def _load_all_drafts_store(pull_github: bool = True) -> Dict[str, Dict[str, object]]:
+def _load_all_drafts_store(
+    pull_github: bool = True,
+    guest_id: Optional[str] = None,
+) -> Dict[str, Dict[str, object]]:
+    local_draft_path, rel_draft_path = get_draft_paths(guest_id)
     raw_text = ""
     if pull_github:
-        remote_text, _ = fetch_github_file_with_sha(ALL_DRAFTS_REL_PATH)
+        remote_text, _ = fetch_github_file_with_sha(rel_draft_path)
         if remote_text:
             raw_text = remote_text
-            ALL_DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
-            ALL_DRAFTS_PATH.write_text(raw_text, encoding="utf-8")
+            local_draft_path.parent.mkdir(parents=True, exist_ok=True)
+            local_draft_path.write_text(raw_text, encoding="utf-8")
 
-    if not raw_text and ALL_DRAFTS_PATH.exists():
+    if not raw_text and local_draft_path.exists():
         try:
-            raw_text = ALL_DRAFTS_PATH.read_text(encoding="utf-8")
+            raw_text = local_draft_path.read_text(encoding="utf-8")
         except Exception:
             raw_text = ""
 
@@ -260,8 +310,13 @@ def _load_all_drafts_store(pull_github: bool = True) -> Dict[str, Dict[str, obje
     return store
 
 
-def load_venue_draft(venue: str, default_date: str, pull_github: bool = True) -> Dict[str, object]:
-    store = _load_all_drafts_store(pull_github=pull_github)
+def load_venue_draft(
+    venue: str,
+    default_date: str,
+    pull_github: bool = True,
+    guest_id: Optional[str] = None,
+) -> Dict[str, object]:
+    store = _load_all_drafts_store(pull_github=pull_github, guest_id=guest_id)
     if venue in store:
         return _normalize_single_draft(store[venue], default_date)
     return _empty_single_draft(default_date)
@@ -887,6 +942,49 @@ components.html(
 
 default_today = pd.Timestamp.today().strftime("%Y-%m-%d")
 
+
+def get_query_guest_id() -> str:
+    try:
+        raw = st.query_params.get("guest", "")
+        if isinstance(raw, list):
+            raw = raw[0] if raw else ""
+        return sanitize_guest_id(str(raw or ""))
+    except Exception:
+        return ""
+
+
+def set_query_guest_id(guest_id: str) -> None:
+    gid = sanitize_guest_id(guest_id)
+    try:
+        if gid:
+            st.query_params["guest"] = gid
+        elif "guest" in st.query_params:
+            del st.query_params["guest"]
+    except Exception:
+        pass
+
+
+if "_guest_init_done" not in st.session_state:
+    st.session_state["_guest_init_done"] = True
+    url_gid = get_query_guest_id()
+    default_gid = url_gid if url_gid else "yoko"
+    st.session_state["guest_id"] = default_gid
+    set_query_guest_id(default_gid)
+    # 初期状態はゲストモード（GitHub本データ保護のためOFF）
+    st.session_state["github_write_enabled"] = False
+
+
+def is_guest_mode() -> bool:
+    return not bool(st.session_state.get("github_write_enabled", False))
+
+
+def should_push_github() -> bool:
+    """通常モードON、またはゲストID指定時（venues/guests/{ID}/へ保存）にGitHubへ書き込む。"""
+    if not is_guest_mode():
+        return True
+    return bool(get_active_guest_id())
+
+
 if "selected_venue" not in st.session_state:
     st.session_state["selected_venue"] = "常滑"
 if "race_date" not in st.session_state:
@@ -910,12 +1008,6 @@ def _ensure_race_results_cache(venue: str) -> Dict[str, str]:
             if col not in all_res[venue]:
                 all_res[venue][col] = ""
     return all_res[venue]
-
-
-def _sync_race_result_keys_from_cache(venue: str) -> None:
-    res_map = _ensure_race_results_cache(venue)
-    for col in COLUMNS:
-        st.session_state[f"race_{col}"] = str(res_map.get(col, ""))
 
 
 def _get_current_race_inputs(venue: str) -> List[str]:
@@ -942,14 +1034,20 @@ def _is_motor_ascending(venue: str) -> bool:
     return mode_val != "番号が大きい順（降順）"
 
 
-def load_session_meta_state(pull_github: bool = True) -> Tuple[str, str, int]:
+def load_session_meta_state(
+    pull_github: bool = True,
+    guest_id: Optional[str] = None,
+) -> Tuple[str, str, int]:
     default_v = "常滑"
     default_d = pd.Timestamp.today().strftime("%Y-%m-%d")
     default_r = 1
 
+    local_draft_path, rel_draft_path = get_draft_paths(guest_id)
+    local_last_path = get_last_state_path(guest_id)
+
     sources: List[dict] = []
     if pull_github:
-        remote_text, _ = fetch_github_file_with_sha(ALL_DRAFTS_REL_PATH)
+        remote_text, _ = fetch_github_file_with_sha(rel_draft_path)
         if remote_text:
             try:
                 parsed_r = json.loads(remote_text)
@@ -958,17 +1056,17 @@ def load_session_meta_state(pull_github: bool = True) -> Tuple[str, str, int]:
             except Exception:
                 pass
 
-    if LAST_STATE_PATH.exists():
+    if local_last_path.exists():
         try:
-            parsed_l = json.loads(LAST_STATE_PATH.read_text(encoding="utf-8"))
+            parsed_l = json.loads(local_last_path.read_text(encoding="utf-8"))
             if isinstance(parsed_l, dict):
                 sources.append(parsed_l)
         except Exception:
             pass
 
-    if ALL_DRAFTS_PATH.exists():
+    if local_draft_path.exists():
         try:
-            parsed_d = json.loads(ALL_DRAFTS_PATH.read_text(encoding="utf-8"))
+            parsed_d = json.loads(local_draft_path.read_text(encoding="utf-8"))
             if isinstance(parsed_d, dict):
                 sources.append(parsed_d)
         except Exception:
@@ -1015,8 +1113,10 @@ def save_venue_draft(
     bulk_ranks: str,
     race_inputs: List[str],
     push_github: bool = False,
+    guest_id: Optional[str] = None,
 ) -> Tuple[bool, str]:
-    store = _load_all_drafts_store(pull_github=push_github)
+    local_draft_path, rel_draft_path = get_draft_paths(guest_id)
+    store = _load_all_drafts_store(pull_github=push_github, guest_id=guest_id)
     store[venue] = _build_venue_draft_payload(
         venue=venue,
         race_date=race_date,
@@ -1025,16 +1125,16 @@ def save_venue_draft(
     )
     json_str = json.dumps({"venues": store}, ensure_ascii=False, indent=2)
 
-    ALL_DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    ALL_DRAFTS_PATH.write_text(json_str, encoding="utf-8")
+    local_draft_path.parent.mkdir(parents=True, exist_ok=True)
+    local_draft_path.write_text(json_str, encoding="utf-8")
 
     if push_github:
         return put_github_file_safe(
-            rel_path=ALL_DRAFTS_REL_PATH,
+            rel_path=rel_draft_path,
             text_content=json_str,
-            commit_msg=f"Update draft ({venue})",
+            commit_msg=f"Update {rel_draft_path} ({venue})",
         )
-    return True, "ローカルの _drafts.json を更新しました。"
+    return True, f"ローカル（{local_draft_path}）を更新しました。"
 
 
 def sync_all_draft_and_meta_to_github(
@@ -1042,6 +1142,7 @@ def sync_all_draft_and_meta_to_github(
     race_date: str,
     target_race_no: int,
     push_github: bool = True,
+    guest_id: Optional[str] = None,
 ) -> Tuple[bool, str]:
     safe_venue = venue if venue in VENUES else "常滑"
     safe_date = str(race_date).strip() or pd.Timestamp.today().strftime("%Y-%m-%d")
@@ -1051,7 +1152,10 @@ def sync_all_draft_and_meta_to_github(
     st.session_state["bulk_ranks_text"] = cur_ranks
     cur_races = _get_current_race_inputs(safe_venue)
 
-    store = _load_all_drafts_store(pull_github=push_github)
+    local_draft_path, rel_draft_path = get_draft_paths(guest_id)
+    local_last_path = get_last_state_path(guest_id)
+
+    store = _load_all_drafts_store(pull_github=push_github, guest_id=guest_id)
     store[safe_venue] = _build_venue_draft_payload(
         venue=safe_venue,
         race_date=safe_date,
@@ -1064,8 +1168,8 @@ def sync_all_draft_and_meta_to_github(
         "last_race_date": safe_date,
         "last_target_race_no": safe_race,
     }
-    LAST_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    LAST_STATE_PATH.write_text(
+    local_last_path.parent.mkdir(parents=True, exist_ok=True)
+    local_last_path.write_text(
         json.dumps(meta_obj, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
@@ -1077,14 +1181,14 @@ def sync_all_draft_and_meta_to_github(
         "venues": store,
     }
     json_str = json.dumps(payload, ensure_ascii=False, indent=2)
-    ALL_DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    ALL_DRAFTS_PATH.write_text(json_str, encoding="utf-8")
+    local_draft_path.parent.mkdir(parents=True, exist_ok=True)
+    local_draft_path.write_text(json_str, encoding="utf-8")
 
     if push_github:
         return put_github_file_safe(
-            rel_path=ALL_DRAFTS_REL_PATH,
+            rel_path=rel_draft_path,
             text_content=json_str,
-            commit_msg=f"Auto-save draft ({safe_venue} {safe_race}R {safe_date})",
+            commit_msg=f"Auto-save {rel_draft_path} ({safe_venue} {safe_race}R {safe_date})",
         )
     return True, "ローカルに保存しました。"
 
@@ -1094,6 +1198,7 @@ def clear_venue_draft_and_inputs(
     race_date: str,
     target_race_no: int = 1,
     push_github: bool = True,
+    guest_id: Optional[str] = None,
 ) -> Tuple[bool, str]:
     safe_venue = venue if venue in VENUES else "常滑"
     safe_date = str(race_date).strip() or pd.Timestamp.today().strftime("%Y-%m-%d")
@@ -1136,18 +1241,25 @@ def clear_venue_draft_and_inputs(
         bulk_ranks="",
         race_inputs=empty_races,
         push_github=push_github,
+        guest_id=guest_id,
     )
     sync_all_draft_and_meta_to_github(
         venue=safe_venue,
         race_date=safe_date,
         target_race_no=safe_race,
         push_github=False,
+        guest_id=guest_id,
     )
     return ok_d, msg_d
 
 
-def apply_venue_to_widgets(venue: str, fallback_date: str, pull_github: bool = True) -> None:
-    draft = load_venue_draft(venue, fallback_date, pull_github=pull_github)
+def apply_venue_to_widgets(
+    venue: str,
+    fallback_date: str,
+    pull_github: bool = True,
+    guest_id: Optional[str] = None,
+) -> None:
+    draft = load_venue_draft(venue, fallback_date, pull_github=pull_github, guest_id=guest_id)
     d_str = str(draft["date"] or fallback_date)
     b_ranks = str(draft["bulk_ranks"])
     st.session_state["race_date"] = d_str
@@ -1176,11 +1288,13 @@ def apply_venue_to_widgets(venue: str, fallback_date: str, pull_github: bool = T
 
 if "_draft_initialized" not in st.session_state:
     st.session_state["_draft_initialized"] = True
-    init_v, init_d, init_r = load_session_meta_state(pull_github=True)
+    init_gid = get_active_guest_id()
+    can_pull = (not is_guest_mode()) or bool(init_gid)
+    init_v, init_d, init_r = load_session_meta_state(pull_github=can_pull, guest_id=init_gid)
     st.session_state["selected_venue"] = init_v
     st.session_state["race_date"] = init_d
     st.session_state["target_race_no"] = init_r
-    apply_venue_to_widgets(init_v, init_d, pull_github=True)
+    apply_venue_to_widgets(init_v, init_d, pull_github=can_pull, guest_id=init_gid)
     _sync_race_keys_from_cache(init_v, init_r)
 
 if "_pending_preset_rank" in st.session_state:
@@ -1206,7 +1320,10 @@ def _set_target_race(race_num: int) -> None:
     cur_v = st.session_state.get("selected_venue", "常滑")
     cur_d = st.session_state.get("race_date", default_today)
     _sync_race_keys_from_cache(cur_v, new_r)
-    ok_m, msg_m = sync_all_draft_and_meta_to_github(cur_v, cur_d, new_r, push_github=True)
+    push_gh = should_push_github()
+    ok_m, msg_m = sync_all_draft_and_meta_to_github(
+        cur_v, cur_d, new_r, push_github=push_gh, guest_id=get_active_guest_id()
+    )
     st.session_state["last_draft_sync_status"] = (ok_m, msg_m)
 
 
@@ -1225,15 +1342,21 @@ def switch_venue(next_venue: str) -> None:
         return
     cur_date = st.session_state.get("race_date", default_today)
     cur_race = int(st.session_state.get("target_race_no", 1))
-    ok_d, msg_d = sync_all_draft_and_meta_to_github(cur_venue, cur_date, cur_race, push_github=True)
-    st.session_state["last_draft_sync_status"] = (ok_d, f"[{cur_venue} 自動保存] {msg_d}")
+    gid = get_active_guest_id()
+    push_gh = should_push_github()
+    ok_d, msg_d = sync_all_draft_and_meta_to_github(
+        cur_venue, cur_date, cur_race, push_github=push_gh, guest_id=gid
+    )
+    st.session_state["last_draft_sync_status"] = (ok_d, f"[{cur_venue} 保存] {msg_d}")
     st.session_state["selected_venue"] = next_venue
-    apply_venue_to_widgets(next_venue, cur_date, pull_github=True)
+    can_pull = (not is_guest_mode()) or bool(gid)
+    apply_venue_to_widgets(next_venue, cur_date, pull_github=can_pull, guest_id=gid)
     sync_all_draft_and_meta_to_github(
         next_venue,
         st.session_state.get("race_date", cur_date),
         cur_race,
-        push_github=True,
+        push_github=push_gh,
+        guest_id=gid,
     )
     st.rerun()
 
@@ -1241,9 +1364,11 @@ def switch_venue(next_venue: str) -> None:
 def reload_draft_from_github() -> Tuple[bool, str]:
     cur_venue = st.session_state.get("selected_venue", "常滑")
     cur_date = st.session_state.get("race_date", default_today)
-    remote_text, _ = fetch_github_file_with_sha(ALL_DRAFTS_REL_PATH)
+    gid = get_active_guest_id()
+    local_draft_path, rel_draft_path = get_draft_paths(gid)
+    remote_text, _ = fetch_github_file_with_sha(rel_draft_path)
     if not remote_text:
-        return False, "GitHub 上に _drafts.json が見つからないか、取得できませんでした。"
+        return False, f"GitHub 上に {rel_draft_path} が見つからないか、取得できませんでした。"
 
     try:
         parsed = json.loads(remote_text)
@@ -1253,14 +1378,25 @@ def reload_draft_from_github() -> Tuple[bool, str]:
     except Exception as e:
         return False, f"_drafts.json の解析に失敗しました: {e}"
 
-    ALL_DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    ALL_DRAFTS_PATH.write_text(remote_text, encoding="utf-8")
-    apply_venue_to_widgets(cur_venue, cur_date, pull_github=False)
-    return True, f"GitHub から最新ドラフトを再読込しました（{cur_venue}）。"
+    local_draft_path.parent.mkdir(parents=True, exist_ok=True)
+    local_draft_path.write_text(remote_text, encoding="utf-8")
+    apply_venue_to_widgets(cur_venue, cur_date, pull_github=False, guest_id=gid)
+    return True, f"GitHub から最新ドラフトを再読込しました（{rel_draft_path}）。"
 
 
-# --- 共通ヘッダー（タイトル・開催場・ページ切替） ---
 st.title("🚤 競艇当てるくん")
+
+active_gid = get_active_guest_id()
+if is_guest_mode() and active_gid:
+    st.warning(
+        f"👤 **ゲストモード中（ID: `{active_gid}`）**：データは専用フォルダ `venues/guests/{active_gid}/` に保存され、"
+        "本データ（`venues/` 直下）は上書きされません。"
+    )
+elif is_guest_mode():
+    st.warning(
+        "👤 **ゲストモード中（ID未設定）**：GitHub へは書き込まず画面内のみで動作します。"
+        "ブラウザを閉じても残したい場合は「☁️ データ・保存」でゲストIDを設定するか、CSVをダウンロードしてください。"
+    )
 
 selected_venue = st.session_state["selected_venue"]
 
@@ -1290,7 +1426,7 @@ with st.expander(f"🏟️ 全24場から選ぶ（現在：{selected_venue}）",
                     switch_venue(venue_name)
 
 selected_venue = st.session_state["selected_venue"]
-past_df = load_past_df(selected_venue)
+past_df = load_past_df(selected_venue, guest_id=active_gid)
 v_cache = _ensure_venue_rank_cache(selected_venue)
 m_cache, e_cache = _ensure_venue_motor_exhibit_cache(selected_venue)
 race_inputs: List[str] = _get_current_race_inputs(selected_venue)
@@ -1306,7 +1442,6 @@ page_mode = st.radio(
 
 st.divider()
 
-# ==================== ページ1：🎯 予想・入力 ====================
 if page_mode == "🎯 予想・入力":
     st.caption("対象レース選択（1R〜12R ／ ✅:ランク済 🏁:結果済）")
     race_btn_cols = st.columns(12)
@@ -1565,7 +1700,6 @@ if page_mode == "🎯 予想・入力":
     else:
         st.caption("r1〜r12 に着順結果を入力すると、入力済みレースの的中・不的中一覧が表示されます。")
 
-# ==================== ページ2：📊 成績・グラフ ====================
 elif page_mode == "📊 成績・グラフ":
     stats_df, _ = compute_stats(past_df)
     st.subheader(f"📊 {selected_venue} 艇番別 過去成績集計＆グラフ（{len(past_df)}件）")
@@ -1609,13 +1743,48 @@ elif page_mode == "📊 成績・グラフ":
     else:
         st.info("過去データが蓄積されると、艇番別の着順グラフと3連率グラフが表示されます。")
 
-# ==================== ページ3：☁️ データ・保存 ====================
 else:
     st.subheader(f"☁️ {selected_venue} ドラフト同期・過去データ管理")
 
+    _, active_draft_rel = get_draft_paths(active_gid)
+    _, active_csv_rel = get_venue_csv_paths(selected_venue, active_gid)
+
     col_v1, col_v2 = st.columns([2, 3])
     with col_v1:
-        st.info(f"現在の選択開催場：**{selected_venue}**（過去データ：{len(past_df)}件）")
+        st.info(
+            f"現在の選択開催場：**{selected_venue}**（過去データ：{len(past_df)}件）\n\n"
+            f"保存先CSV：`{active_csv_rel}` / ドラフト：`{active_draft_rel}`"
+        )
+
+        entered_gid = st.text_input(
+            "ゲストID（英数字・_- 最大24文字）",
+            value=active_gid,
+            placeholder="例: yoko",
+        )
+        cleaned_gid = sanitize_guest_id(entered_gid)
+        if cleaned_gid != active_gid:
+            st.session_state["guest_id"] = cleaned_gid
+            set_query_guest_id(cleaned_gid)
+            can_pull_new = (not is_guest_mode()) or bool(cleaned_gid)
+            apply_venue_to_widgets(
+                selected_venue,
+                st.session_state.get("race_date", default_today),
+                pull_github=can_pull_new,
+                guest_id=cleaned_gid,
+            )
+            st.rerun()
+
+        st.toggle(
+            "通常モード（本データ venues/ へ直接保存）",
+            key="github_write_enabled",
+        )
+        if is_guest_mode() and active_gid:
+            st.caption(f"現在の状態：**👤 ゲストモード（`venues/guests/{active_gid}/` へ保存）**")
+        elif is_guest_mode():
+            st.caption("現在の状態：**👤 ゲストモード（ID未設定・画面内のみ）**")
+        else:
+            st.caption("現在の状態：**☁️ 通常モード（本データ `venues/` へ保存）**")
+
         prev_race_date = str(st.session_state.get("race_date", default_today))
         new_race_date = st.text_input("対象日（YYYY-MM-DD）", value=prev_race_date)
         if new_race_date != prev_race_date:
@@ -1625,7 +1794,8 @@ else:
                 venue=selected_venue,
                 race_date=race_date,
                 target_race_no=int(st.session_state.get("target_race_no", 1)),
-                push_github=True,
+                push_github=should_push_github(),
+                guest_id=active_gid,
             )
             st.session_state["last_draft_sync_status"] = (ok_d_chg, msg_d_chg)
 
@@ -1638,13 +1808,15 @@ else:
                     race_date=cur_d,
                     bulk_ranks=cur_rk,
                     race_inputs=cur_rc,
-                    push_github=True,
+                    push_github=should_push_github(),
+                    guest_id=active_gid,
                 )
                 sync_all_draft_and_meta_to_github(
                     venue=selected_venue,
                     race_date=cur_d,
                     target_race_no=int(st.session_state.get("target_race_no", 1)),
                     push_github=False,
+                    guest_id=active_gid,
                 )
                 st.session_state["last_draft_sync_status"] = (ok_d, msg_d)
                 st.rerun()
@@ -1680,8 +1852,10 @@ else:
                 ok, msg = save_past_df(
                     selected_venue,
                     up_df[["date", "race_no", "sanrentan", "raw_input"]],
+                    guest_id=active_gid,
+                    push_github=should_push_github(),
                 )
-                past_df = load_past_df(selected_venue)
+                past_df = load_past_df(selected_venue, guest_id=active_gid)
                 (st.success if ok else st.warning)(msg)
             except Exception as e:
                 st.error(f"CSV読み込みエラー: {e}")
@@ -1690,7 +1864,7 @@ else:
         st.dataframe(past_df, width="stretch")
 
     st.divider()
-    st.subheader("➕ 過去データに足し算（GitHub 自動保存）")
+    st.subheader("➕ 過去データに足し算（保存）")
     if st.button("➕ 入力したレース結果を過去データに足し算して保存", type="primary"):
         new_rows = []
         for idx, raw_val in enumerate(race_inputs):
@@ -1707,12 +1881,19 @@ else:
             st.warning("有効な3連単データ（例: 1-2-3 または 123）が1件も入力されていません。")
         else:
             updated_df = pd.concat([past_df, pd.DataFrame(new_rows)], ignore_index=True)
-            ok_csv, msg_csv = save_past_df(selected_venue, updated_df)
+            push_gh = should_push_github()
+            ok_csv, msg_csv = save_past_df(
+                selected_venue,
+                updated_df,
+                guest_id=active_gid,
+                push_github=push_gh,
+            )
             ok_clr, msg_clr = clear_venue_draft_and_inputs(
                 venue=selected_venue,
                 race_date=race_date,
                 target_race_no=int(st.session_state.get("target_race_no", 1)),
-                push_github=True,
+                push_github=push_gh,
+                guest_id=active_gid,
             )
             st.session_state["last_save_status"] = (
                 ok_csv and ok_clr,
