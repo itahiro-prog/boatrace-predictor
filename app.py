@@ -276,39 +276,6 @@ def normalize_sanrentan(val: str) -> str:
     return ""
 
 
-def parse_bulk_ranks(text: str) -> List[List[str]]:
-    parsed_races: List[List[str]] = []
-    digit_map = {"1": "A1", "2": "A2", "3": "B1", "4": "B2"}
-
-    for line in str(text).splitlines():
-        raw_line = line.strip()
-        if not raw_line:
-            continue
-
-        tokens = re.findall(r"(?i)\b(?:A1|A2|B1|B2)\b", raw_line)
-        if not tokens:
-            compact = re.sub(r"[\s,/\-・]+", "", raw_line).upper()
-            matched_pairs = re.findall(r"A1|A2|B1|B2", compact)
-            if matched_pairs:
-                tokens = matched_pairs
-            elif len(compact) == 6 and all(ch in digit_map for ch in compact):
-                tokens = [digit_map[ch] for ch in compact]
-            else:
-                parts = [
-                    p.strip().upper()
-                    for p in raw_line.replace(",", " ").replace("/", " ").replace("-", " ").split()
-                    if p.strip()
-                ]
-                tokens = [p if p in RANK_SCORE_MAP else "" for p in parts[:6]]
-
-        row_ranks = [t.upper() if t.upper() in RANK_SCORE_MAP else "" for t in tokens[:6]]
-        while len(row_ranks) < 6:
-            row_ranks.append("")
-        parsed_races.append(row_ranks)
-
-    return parsed_races
-
-
 def rank_pick_key(venue: str, race_no: int, boat_no: int) -> str:
     return f"rank_pick_{venue}_{race_no}R_{boat_no}号艇"
 
@@ -317,55 +284,84 @@ def light_rank_pick_key(venue: str, race_no: int, boat_no: int) -> str:
     return f"light_rank_{venue}_{race_no}R_{boat_no}艇"
 
 
-def collect_rank_matrix_from_session(
-    venue: str,
-    fallback_bulk_ranks: str = "",
-) -> List[List[str]]:
-    parsed_fallback = parse_bulk_ranks(fallback_bulk_ranks)
+def _ensure_venue_rank_cache(venue: str) -> Dict[int, Dict[int, str]]:
+    if "_ranks_cache" not in st.session_state:
+        st.session_state["_ranks_cache"] = {}
+    cache_all: Dict[str, Dict[int, Dict[int, str]]] = st.session_state["_ranks_cache"]
+    if venue not in cache_all:
+        cache_all[venue] = {
+            r_no: {b_no: "" for b_no in range(1, 7)}
+            for r_no in range(1, 13)
+        }
+    return cache_all[venue]
+
+
+def _sync_cache_to_widget_keys(venue: str, race_no: int) -> None:
+    v_cache = _ensure_venue_rank_cache(venue)
+    r_map = v_cache.get(race_no, {b_no: "" for b_no in range(1, 7)})
+    for b_no in range(1, 7):
+        val = str(r_map.get(b_no, "")).strip().upper()
+        if val not in RANK_CHOICES:
+            val = ""
+        st.session_state[rank_pick_key(venue, race_no, b_no)] = val
+        st.session_state[light_rank_pick_key(venue, race_no, b_no)] = val
+
+
+def cache_to_matrix(venue: str) -> List[List[str]]:
+    v_cache = _ensure_venue_rank_cache(venue)
     matrix: List[List[str]] = []
-    for r_idx in range(12):
-        r_no = r_idx + 1
+    for r_no in range(1, 13):
         row: List[str] = []
-        for b_idx in range(6):
-            b_no = b_idx + 1
-            val = str(st.session_state.get(rank_pick_key(venue, r_no, b_no), "")).strip().upper()
-            if not val and r_idx < len(parsed_fallback) and b_idx < len(parsed_fallback[r_idx]):
-                val = str(parsed_fallback[r_idx][b_idx]).strip().upper()
+        r_map = v_cache.get(r_no, {})
+        for b_no in range(1, 7):
+            val = str(r_map.get(b_no, "")).strip().upper()
             row.append(val if val in RANK_SCORE_MAP else "")
         matrix.append(row)
     return matrix
 
 
-def rank_matrix_to_bulk_text(matrix: List[List[str]]) -> str:
+def cache_to_draft_bulk_text(venue: str) -> str:
+    matrix = cache_to_matrix(venue)
     lines: List[str] = []
     for row in matrix:
         if any(cell in RANK_SCORE_MAP for cell in row):
             lines.append(" ".join([cell if cell in RANK_SCORE_MAP else "-" for cell in row[:6]]))
         else:
             lines.append("")
-    while lines and lines[-1] == "":
-        lines.pop()
-    return "\n".join(lines)
+    return "\n".join(lines).rstrip("\n")
 
 
-def apply_bulk_ranks_to_session(venue: str, bulk_ranks_text: str) -> List[List[str]]:
-    parsed = parse_bulk_ranks(bulk_ranks_text)
-    matrix: List[List[str]] = []
-    for r_idx in range(12):
-        r_no = r_idx + 1
-        row: List[str] = []
-        for b_idx in range(6):
-            b_no = b_idx + 1
-            val = ""
-            if r_idx < len(parsed) and b_idx < len(parsed[r_idx]):
-                cand = str(parsed[r_idx][b_idx]).strip().upper()
-                if cand in RANK_SCORE_MAP:
-                    val = cand
-            st.session_state[rank_pick_key(venue, r_no, b_no)] = val
-            st.session_state[light_rank_pick_key(venue, r_no, b_no)] = val
-            row.append(val)
-        matrix.append(row)
-    return matrix
+def apply_draft_bulk_text_to_cache(venue: str, bulk_ranks_text: str) -> None:
+    v_cache = _ensure_venue_rank_cache(venue)
+    raw_lines = str(bulk_ranks_text).splitlines()
+    digit_map = {"1": "A1", "2": "A2", "3": "B1", "4": "B2"}
+
+    for r_no in range(1, 13):
+        line = raw_lines[r_no - 1].strip() if (r_no - 1) < len(raw_lines) else ""
+        if not line:
+            for b_no in range(1, 7):
+                v_cache[r_no][b_no] = ""
+            continue
+
+        tokens = re.findall(r"(?i)\b(?:A1|A2|B1|B2)\b", line)
+        if not tokens:
+            compact = re.sub(r"[\s,/\-・]+", "", line).upper()
+            matched_pairs = re.findall(r"A1|A2|B1|B2", compact)
+            if matched_pairs:
+                tokens = matched_pairs
+            elif len(compact) == 6 and all(ch in digit_map for ch in compact):
+                tokens = [digit_map[ch] for ch in compact]
+            else:
+                parts = [
+                    p.strip().upper()
+                    for p in line.replace(",", " ").replace("/", " ").replace("-", " ").split()
+                    if p.strip()
+                ]
+                tokens = [p if p in RANK_SCORE_MAP else "" for p in parts[:6]]
+
+        for b_no in range(1, 7):
+            cand = tokens[b_no - 1].strip().upper() if (b_no - 1) < len(tokens) else ""
+            v_cache[r_no][b_no] = cand if cand in RANK_SCORE_MAP else ""
 
 
 def get_race_rank_map(
@@ -580,7 +576,11 @@ def apply_venue_to_widgets(venue: str, fallback_date: str, pull_github: bool = T
     b_ranks = str(draft["bulk_ranks"])
     st.session_state["race_date"] = d_str
     st.session_state["bulk_ranks_text"] = b_ranks
-    apply_bulk_ranks_to_session(venue, b_ranks)
+
+    apply_draft_bulk_text_to_cache(venue, b_ranks)
+    cur_r = int(st.session_state.get("target_race_no", 1))
+    _sync_cache_to_widget_keys(venue, cur_r)
+
     races_map: Dict[str, str] = draft["races"]  # type: ignore[assignment]
     for col in COLUMNS:
         st.session_state[f"race_{col}"] = str(races_map.get(col, ""))
@@ -594,40 +594,18 @@ if "_draft_initialized" not in st.session_state:
         pull_github=True,
     )
 
-if "_pending_rank_fill" in st.session_state:
-    fill_val = str(st.session_state.pop("_pending_rank_fill"))
-    cur_v_fill = st.session_state.get("selected_venue", "常滑")
-    for r_no in range(1, 13):
-        for b_no in range(1, 7):
-            st.session_state[rank_pick_key(cur_v_fill, r_no, b_no)] = fill_val
-            st.session_state[light_rank_pick_key(cur_v_fill, r_no, b_no)] = fill_val
-    st.session_state["bulk_ranks_text"] = rank_matrix_to_bulk_text(
-        collect_rank_matrix_from_session(cur_v_fill)
-    )
-
-if "_pending_single_rank" in st.session_state:
-    p_r_no, p_b_no, p_val = st.session_state.pop("_pending_single_rank")
-    cur_v_one = st.session_state.get("selected_venue", "常滑")
-    r_i, b_i, v_s = int(p_r_no), int(p_b_no), str(p_val)
-    st.session_state[rank_pick_key(cur_v_one, r_i, b_i)] = v_s
-    st.session_state[light_rank_pick_key(cur_v_one, r_i, b_i)] = v_s
-    st.session_state["bulk_ranks_text"] = rank_matrix_to_bulk_text(
-        collect_rank_matrix_from_session(cur_v_one)
-    )
-
 
 def _set_target_race(race_num: int) -> None:
-    st.session_state["target_race_no"] = max(1, min(12, int(race_num)))
+    new_r = max(1, min(12, int(race_num)))
+    st.session_state["target_race_no"] = new_r
+    cur_v = st.session_state.get("selected_venue", "常滑")
+    _sync_cache_to_widget_keys(cur_v, new_r)
 
 
 def _collect_current_inputs() -> Tuple[str, str, List[str]]:
     cur_venue = st.session_state.get("selected_venue", "常滑")
     cur_date = st.session_state.get("race_date", default_today)
-    matrix = collect_rank_matrix_from_session(
-        venue=cur_venue,
-        fallback_bulk_ranks=st.session_state.get("bulk_ranks_text", ""),
-    )
-    cur_ranks = rank_matrix_to_bulk_text(matrix)
+    cur_ranks = cache_to_draft_bulk_text(cur_venue)
     st.session_state["bulk_ranks_text"] = cur_ranks
     cur_races = [st.session_state.get(f"race_{col}", "") for col in COLUMNS]
     return cur_date, cur_ranks, cur_races
@@ -706,6 +684,7 @@ with st.expander(f"🏟️ 全24場から選ぶ（現在：{selected_venue}）",
 
 selected_venue = st.session_state["selected_venue"]
 past_df = load_past_df(selected_venue)
+v_cache = _ensure_venue_rank_cache(selected_venue)
 
 col_v1, col_v2 = st.columns([2, 3])
 with col_v1:
@@ -767,7 +746,7 @@ with col_v2:
 with st.expander(f"現在の過去データ（{selected_venue}：{len(past_df)}件）を表示", expanded=False):
     st.dataframe(past_df, width="stretch")
 
-# --- 第2章：レース切替・ランク選択（上下2列統一）・レース結果・予想・固定サイズグラフ ---
+# --- 第2章：レース切替・ランク選択（_ranks_cache連動）・レース結果・予想・固定グラフ ---
 st.header("第2章：レース切替・出場選手ランク選択・3連単予想")
 
 st.caption("対象レース選択（1R〜12R）")
@@ -786,32 +765,30 @@ for r_num in range(1, 13):
 
 target_race_no = int(st.session_state["target_race_no"])
 target_race_idx = target_race_no - 1
+_sync_cache_to_widget_keys(selected_venue, target_race_no)
 
 st.subheader(f"🏅 選手ランク選択（{target_race_no}R・1〜6号艇リスト）")
 upper_pair_cols = st.columns(2)
+race_changed_upper = False
 
-current_race_ranks_map: Dict[int, str] = {}
 for col_idx, boat_range in enumerate([range(1, 4), range(4, 7)]):
     with upper_pair_cols[col_idx]:
         for boat_no in boat_range:
             s_key = rank_pick_key(selected_venue, target_race_no, boat_no)
-            if s_key not in st.session_state or st.session_state[s_key] not in RANK_CHOICES:
-                st.session_state[s_key] = ""
+            prev_val = v_cache[target_race_no].get(boat_no, "")
             picked = st.selectbox(
                 f"{boat_no}号艇",
                 options=RANK_CHOICES,
                 key=s_key,
             )
-            current_race_ranks_map[boat_no] = picked
+            if picked != prev_val:
+                v_cache[target_race_no][boat_no] = picked
+                st.session_state[light_rank_pick_key(selected_venue, target_race_no, boat_no)] = picked
+                race_changed_upper = True
 
-current_race_ranks: List[str] = [current_race_ranks_map[b] for b in range(1, 7)]
-
-parsed_race_ranks = collect_rank_matrix_from_session(
-    venue=selected_venue,
-    fallback_bulk_ranks=st.session_state.get("bulk_ranks_text", ""),
-)
-parsed_race_ranks[target_race_idx] = current_race_ranks
-st.session_state["bulk_ranks_text"] = rank_matrix_to_bulk_text(parsed_race_ranks)
+if race_changed_upper:
+    st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
+    st.rerun()
 
 with st.expander("📋 レース別ランクをリスト選択（省スペース・軽量）", expanded=False):
     p_cols = st.columns(4)
@@ -819,7 +796,11 @@ with st.expander("📋 レース別ランクをリスト選択（省スペース
     for idx, (lbl, val) in enumerate(p_items):
         with p_cols[idx]:
             if st.button(lbl, key=f"light_preset_{selected_venue}_{idx}", width="stretch"):
-                st.session_state["_pending_rank_fill"] = val
+                for r_no in range(1, 13):
+                    for b_no in range(1, 7):
+                        v_cache[r_no][b_no] = val
+                _sync_cache_to_widget_keys(selected_venue, target_race_no)
+                st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
                 st.rerun()
 
     edit_r_no = st.selectbox(
@@ -828,25 +809,31 @@ with st.expander("📋 レース別ランクをリスト選択（省スペース
         format_func=lambda n: f"{n}R",
         key=f"light_edit_race_{selected_venue}",
     )
+    _sync_cache_to_widget_keys(selected_venue, edit_r_no)
 
     lower_pair_cols = st.columns(2)
+    race_changed_lower = False
     for col_idx, boat_range in enumerate([range(1, 4), range(4, 7)]):
         with lower_pair_cols[col_idx]:
             for b_no in boat_range:
-                m_key = rank_pick_key(selected_venue, edit_r_no, b_no)
                 l_key = light_rank_pick_key(selected_venue, edit_r_no, b_no)
-                cur_val = str(st.session_state.get(m_key, "")).strip().upper()
-                if cur_val not in RANK_CHOICES:
-                    cur_val = ""
-                st.session_state[l_key] = cur_val
+                prev_val = v_cache[edit_r_no].get(b_no, "")
                 picked = st.selectbox(
                     f"{b_no}号艇",
                     options=RANK_CHOICES,
                     key=l_key,
                 )
-                if picked != cur_val:
-                    st.session_state["_pending_single_rank"] = (edit_r_no, b_no, picked)
-                    st.rerun()
+                if picked != prev_val:
+                    v_cache[edit_r_no][b_no] = picked
+                    st.session_state[rank_pick_key(selected_venue, edit_r_no, b_no)] = picked
+                    race_changed_lower = True
+
+    if race_changed_lower:
+        st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
+        st.rerun()
+
+parsed_race_ranks = cache_to_matrix(selected_venue)
+st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
 
 st.subheader("📝 レース結果入力（r1〜r12）")
 race_inputs: List[str] = []
