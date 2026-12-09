@@ -1,6 +1,6 @@
 {
   "last_venue": "戸田",
-  "last_race_date": "2026-12-04",
+  "last_race_date": "2026-12-05",
   "last_target_race_no": 1,
   "venues": {
     "常滑": {
@@ -219,7 +219,7 @@
       "motor_ascending": true
     },
     "戸田": {
-      "date": "2026-12-04",
+      "date": "2026-12-05",
       "bulk_ranks": "B1 B1 B1 B1 B2 B1\nB2 B1 A2 B1 A2 B2\nB1 B1 A1 B1 A2 B1\nB1 A1 B1 A1 B1 B1\nA2 B1 B1 A1 B1 B1\nB1 B1 A2 B1 A1 B1\nA1 B1 B2 B1 B1 B1\nB1 A2 A2 B1 B2 A1\nB1 A2 A2 B2 A2 B1\nA2 B1 B1 A2 B1 A2\nA2 B1 B1 B1 A1 A2\nA1 A1 A1 A1 A1 A1",
       "races": {
         "r1": "234",
