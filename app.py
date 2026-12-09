@@ -605,6 +605,25 @@ if "_draft_initialized" not in st.session_state:
         pull_github=True,
     )
 
+# ウィジェット生成前に保留中のランク変更を安全に反映する（StreamlitWidgetAlreadyInstantiatedError 防止）
+if "_pending_rank_fill" in st.session_state:
+    fill_val = str(st.session_state.pop("_pending_rank_fill"))
+    cur_v_fill = st.session_state.get("selected_venue", "常滑")
+    for r_no in range(1, 13):
+        for b_no in range(1, 7):
+            st.session_state[rank_pick_key(cur_v_fill, r_no, b_no)] = fill_val
+    st.session_state["bulk_ranks_text"] = rank_matrix_to_bulk_text(
+        collect_rank_matrix_from_session(cur_v_fill)
+    )
+
+if "_pending_single_rank" in st.session_state:
+    p_r_no, p_b_no, p_val = st.session_state.pop("_pending_single_rank")
+    cur_v_one = st.session_state.get("selected_venue", "常滑")
+    st.session_state[rank_pick_key(cur_v_one, int(p_r_no), int(p_b_no))] = str(p_val)
+    st.session_state["bulk_ranks_text"] = rank_matrix_to_bulk_text(
+        collect_rank_matrix_from_session(cur_v_one)
+    )
+
 
 def _set_target_race(race_num: int) -> None:
     st.session_state["target_race_no"] = max(1, min(12, int(race_num)))
@@ -793,12 +812,7 @@ with st.expander("📋 レース別ランクをリスト選択（省スペース
     for idx, (lbl, val) in enumerate(p_items):
         with p_cols[idx]:
             if st.button(lbl, key=f"light_preset_{selected_venue}_{idx}", width="stretch"):
-                for r_no in range(1, 13):
-                    for b_no in range(1, 7):
-                        st.session_state[rank_pick_key(selected_venue, r_no, b_no)] = val
-                st.session_state["bulk_ranks_text"] = rank_matrix_to_bulk_text(
-                    collect_rank_matrix_from_session(selected_venue)
-                )
+                st.session_state["_pending_rank_fill"] = val
                 st.rerun()
 
     edit_r_no = st.selectbox(
@@ -812,17 +826,18 @@ with st.expander("📋 レース別ランクをリスト選択（省スペース
     for b_no in range(1, 7):
         m_key = rank_pick_key(selected_venue, edit_r_no, b_no)
         l_key = f"light_rank_{selected_venue}_{edit_r_no}R_{b_no}艇"
-        cur_val = st.session_state.get(m_key, "")
+        cur_val = str(st.session_state.get(m_key, "")).strip().upper()
         if cur_val not in RANK_CHOICES:
             cur_val = ""
-        st.session_state[l_key] = cur_val
         with r_cols[(b_no - 1) % 3]:
-            picked = st.selectbox(f"{b_no}号艇", options=RANK_CHOICES, key=l_key)
+            picked = st.selectbox(
+                f"{b_no}号艇",
+                options=RANK_CHOICES,
+                index=RANK_CHOICES.index(cur_val),
+                key=l_key,
+            )
             if picked != cur_val:
-                st.session_state[m_key] = picked
-                st.session_state["bulk_ranks_text"] = rank_matrix_to_bulk_text(
-                    collect_rank_matrix_from_session(selected_venue)
-                )
+                st.session_state["_pending_single_rank"] = (edit_r_no, b_no, picked)
                 st.rerun()
 
 st.subheader("📝 レース結果入力（r1〜r12）")
