@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import quote
 
+import altair as alt
 import pandas as pd
 import requests
 import streamlit as st
@@ -508,7 +509,6 @@ def predict_sanrentan(
                     "ランク": rank_label,
                     "本命スコア": fav_score,
                     "穴スコア": hole_score,
-                    "過去出現": past_hits,
                     "平均3連率(%)": avg_rate3,
                 })
 
@@ -518,8 +518,6 @@ def predict_sanrentan(
             "順位": i + 1,
             "3連単": item["3連単"],
             "ランク": item["ランク"],
-            "スコア": item["本命スコア"],
-            "過去出現": item["過去出現"],
             "平均3連率(%)": item["平均3連率(%)"],
         }
         for i, item in enumerate(fav_sorted[:5])
@@ -532,52 +530,30 @@ def predict_sanrentan(
             "候補": i + 1,
             "3連単": item["3連単"],
             "ランク": item["ランク"],
-            "穴スコア": item["穴スコア"],
-            "過去出現": item["過去出現"],
             "平均3連率(%)": item["平均3連率(%)"],
         }
         for i, item in enumerate(hole_sorted[:3])
     ]
     return favorites, dark_horses
-
-
-def build_all_races_summary(
-    stats_df: pd.DataFrame,
-    combo_cnt: Dict[str, int],
-    race_inputs: List[str],
-    parsed_race_ranks: List[List[str]],
-) -> pd.DataFrame:
-    summary_rows: List[Dict[str, object]] = []
-    for race_idx in range(12):
-        race_label = f"{race_idx + 1}R"
-        actual_raw = race_inputs[race_idx].strip() if race_idx < len(race_inputs) else ""
-        actual_norm = normalize_sanrentan(actual_raw) if actual_raw else ""
-
-        favorites, dark_horses = predict_sanrentan(
-            stats_df=stats_df,
-            combo_cnt=combo_cnt,
-            race_inputs=race_inputs,
-            parsed_race_ranks=parsed_race_ranks,
-            target_race_idx=race_idx,
-        )
-        fav_top = favorites[0] if favorites else {}
-        hole_top = dark_horses[0] if dark_horses else {}
-        race_rank_row = parsed_race_ranks[race_idx] if race_idx < len(parsed_race_ranks) else []
-        ranks_display = " ".join([r for r in race_rank_row if r]) if any(race_rank_row) else "-"
-
-        summary_rows.append({
-            "レース": race_label,
-            "ランク(1〜6枠)": ranks_display,
-            "本命1位": fav_top.get("3連単", "-"),
-            "本命スコア": fav_top.get("スコア", "-"),
-            "大穴1位": hole_top.get("3連単", "-"),
-            "穴スコア": hole_top.get("穴スコア", "-"),
-            "入力結果": actual_norm or actual_raw or "-",
-        })
-    return pd.DataFrame(summary_rows)
 # ==================== [2/3 END] ====================
 
 # ==================== [3/3 START] ====================
+st.markdown(
+    """
+    <style>
+    [data-testid="stVegaLiteChart"],
+    [data-testid="stVegaLiteChart"] > div,
+    [data-testid="stVegaLiteChart"] canvas,
+    [data-testid="stVegaLiteChart"] svg {
+        touch-action: pan-y !important;
+        user-select: none !important;
+        -webkit-user-select: none !important;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
 default_today = pd.Timestamp.today().strftime("%Y-%m-%d")
 
 if "selected_venue" not in st.session_state:
@@ -610,7 +586,6 @@ if "_draft_initialized" not in st.session_state:
         pull_github=True,
     )
 
-# ウィジェット生成前に保留中のランク変更を安全に反映（両方のキーを同時に更新）
 if "_pending_rank_fill" in st.session_state:
     fill_val = str(st.session_state.pop("_pending_rank_fill"))
     cur_v_fill = st.session_state.get("selected_venue", "常滑")
@@ -691,7 +666,7 @@ def reload_draft_from_github() -> Tuple[bool, str]:
 
 st.title("🚤 ボートレース 3連単予想＆過去データ管理")
 
-# --- 第1章：スクロール短縮の開催場選択・ドラフト同期・過去データCSV ---
+# --- 第1章：開催場選択・ドラフト同期・過去データCSV ---
 st.header("第1章：開催場・ドラフト同期・過去データCSV")
 selected_venue = st.session_state["selected_venue"]
 
@@ -784,8 +759,22 @@ with col_v2:
 with st.expander(f"現在の過去データ（{selected_venue}：{len(past_df)}件）を表示", expanded=False):
     st.dataframe(past_df, width="stretch")
 
-# --- 第2章：選択中レース＆軽量化レース別ランク選択・レース結果・12R一覧連動・予想・グラフ ---
-st.header("第2章：出場選手ランク選択・1R〜12R一覧連動・3連単予想")
+# --- 第2章：レース切替・ランク選択・レース結果・予想・固定サイズグラフ ---
+st.header("第2章：レース切替・出場選手ランク選択・3連単予想")
+
+st.caption("対象レース選択（1R〜12R）")
+race_btn_cols = st.columns(12)
+for r_num in range(1, 13):
+    with race_btn_cols[r_num - 1]:
+        is_current = st.session_state["target_race_no"] == r_num
+        if st.button(
+            f"{r_num}R",
+            key=f"pick_race_{r_num}",
+            type="primary" if is_current else "secondary",
+            width="stretch",
+        ):
+            _set_target_race(r_num)
+            st.rerun()
 
 target_race_no = int(st.session_state["target_race_no"])
 target_race_idx = target_race_no - 1
@@ -864,43 +853,6 @@ for i in range(6, 12):
 
 stats_df, combo_cnt = compute_stats(past_df)
 
-st.subheader("📋 1R〜12R 予想サマリー一覧（番号ボタンで詳細切替）")
-race_btn_cols = st.columns(12)
-for r_num in range(1, 13):
-    with race_btn_cols[r_num - 1]:
-        is_current = st.session_state["target_race_no"] == r_num
-        if st.button(
-            f"{r_num}R",
-            key=f"pick_race_{r_num}",
-            type="primary" if is_current else "secondary",
-            width="stretch",
-        ):
-            _set_target_race(r_num)
-            st.rerun()
-
-all_races_df = build_all_races_summary(
-    stats_df=stats_df,
-    combo_cnt=combo_cnt,
-    race_inputs=race_inputs,
-    parsed_race_ranks=parsed_race_ranks,
-)
-display_summary_df = all_races_df.copy()
-cur_no = int(st.session_state["target_race_no"])
-display_summary_df.insert(
-    0,
-    "選択",
-    ["▶" if (i + 1) == cur_no else "" for i in range(len(display_summary_df))],
-)
-
-st.dataframe(
-    display_summary_df,
-    width="stretch",
-    hide_index=True,
-)
-
-target_race_no = int(st.session_state["target_race_no"])
-target_race_idx = target_race_no - 1
-
 favorites, dark_horses = predict_sanrentan(
     stats_df=stats_df,
     combo_cnt=combo_cnt,
@@ -909,14 +861,14 @@ favorites, dark_horses = predict_sanrentan(
     target_race_idx=target_race_idx,
 )
 
-st.subheader(f"🔎 選択レース詳細：{target_race_no}R")
+st.subheader(f"🔎 予想結果：{target_race_no}R")
 col_p1, col_p2 = st.columns(2)
 with col_p1:
     st.markdown(f"#### 🎯 本命候補（上位5件・{target_race_no}R）")
     if favorites:
         st.table(pd.DataFrame(favorites))
     else:
-        st.info("過去データを追加すると予想スコアが算出されます。")
+        st.info("過去データを追加すると予想候補が表示されます。")
 
 with col_p2:
     st.markdown(f"#### 💥 大穴候補（上位3件・{target_race_no}R）")
@@ -929,14 +881,49 @@ st.subheader("📊 艇番別 過去成績集計＆グラフ")
 st.dataframe(stats_df, width="stretch", hide_index=True)
 
 if not stats_df.empty and int(stats_df["3連対数"].sum()) > 0:
-    chart_base_df = stats_df.set_index("艇番")
+    melted_df = stats_df.melt(
+        id_vars=["艇番"],
+        value_vars=["1着", "2着", "3着"],
+        var_name="着順",
+        value_name="回数",
+    )
     col_g1, col_g2 = st.columns(2)
     with col_g1:
         st.markdown("##### 着順別回数（1着・2着・3着）")
-        st.bar_chart(chart_base_df[["1着", "2着", "3着"]], width="stretch")
+        chart_123 = (
+            alt.Chart(melted_df)
+            .mark_bar()
+            .encode(
+                x=alt.X("艇番:N", sort=None, title="艇番", axis=alt.Axis(labelAngle=0)),
+                y=alt.Y("回数:Q", title="回数"),
+                color=alt.Color("着順:N", title="着順"),
+                xOffset="着順:N",
+                tooltip=[
+                    alt.Tooltip("艇番:N", title="艇番"),
+                    alt.Tooltip("着順:N", title="着順"),
+                    alt.Tooltip("回数:Q", title="回数"),
+                ],
+            )
+            .properties(height=240)
+        )
+        st.altair_chart(chart_123, use_container_width=True)
+
     with col_g2:
         st.markdown("##### 3連率（%）")
-        st.bar_chart(chart_base_df[["3連率(%)"]], width="stretch")
+        chart_rate3 = (
+            alt.Chart(stats_df)
+            .mark_bar()
+            .encode(
+                x=alt.X("艇番:N", sort=None, title="艇番", axis=alt.Axis(labelAngle=0)),
+                y=alt.Y("3連率(%):Q", title="3連率(%)"),
+                tooltip=[
+                    alt.Tooltip("艇番:N", title="艇番"),
+                    alt.Tooltip("3連率(%):Q", title="3連率(%)"),
+                ],
+            )
+            .properties(height=240)
+        )
+        st.altair_chart(chart_rate3, use_container_width=True)
 else:
     st.info("過去データが蓄積されると、艇番別の着順グラフと3連率グラフが表示されます。")
 
