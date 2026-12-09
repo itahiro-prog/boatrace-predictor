@@ -895,6 +895,42 @@ if "target_race_no" not in st.session_state:
     st.session_state["target_race_no"] = 1
 if "bulk_ranks_text" not in st.session_state:
     st.session_state["bulk_ranks_text"] = ""
+if "active_page" not in st.session_state:
+    st.session_state["active_page"] = "🎯 予想・入力"
+
+
+def _ensure_race_results_cache(venue: str) -> Dict[str, str]:
+    if "_race_results_cache" not in st.session_state:
+        st.session_state["_race_results_cache"] = {}
+    all_res: Dict[str, Dict[str, str]] = st.session_state["_race_results_cache"]
+    if venue not in all_res:
+        all_res[venue] = {col: "" for col in COLUMNS}
+    else:
+        for col in COLUMNS:
+            if col not in all_res[venue]:
+                all_res[venue][col] = ""
+    return all_res[venue]
+
+
+def _sync_race_result_keys_from_cache(venue: str) -> None:
+    res_map = _ensure_race_results_cache(venue)
+    for col in COLUMNS:
+        st.session_state[f"race_{col}"] = str(res_map.get(col, ""))
+
+
+def _get_current_race_inputs(venue: str) -> List[str]:
+    res_map = _ensure_race_results_cache(venue)
+    out: List[str] = []
+    for col in COLUMNS:
+        w_key = f"race_{col}"
+        if w_key in st.session_state:
+            val = str(st.session_state[w_key] or "")
+            res_map[col] = val
+        else:
+            val = str(res_map.get(col, "") or "")
+            st.session_state[w_key] = val
+        out.append(val)
+    return out
 
 
 def motor_order_key(venue: str) -> str:
@@ -1013,7 +1049,7 @@ def sync_all_draft_and_meta_to_github(
 
     cur_ranks = cache_to_draft_bulk_text(safe_venue)
     st.session_state["bulk_ranks_text"] = cur_ranks
-    cur_races = [st.session_state.get(f"race_{col}", "") for col in COLUMNS]
+    cur_races = _get_current_race_inputs(safe_venue)
 
     store = _load_all_drafts_store(pull_github=push_github)
     store[safe_venue] = _build_venue_draft_payload(
@@ -1065,6 +1101,7 @@ def clear_venue_draft_and_inputs(
 
     v_cache = _ensure_venue_rank_cache(safe_venue)
     m_cache, e_cache = _ensure_venue_motor_exhibit_cache(safe_venue)
+    res_cache = _ensure_race_results_cache(safe_venue)
 
     for r_no in range(1, 13):
         for b_no in range(1, 7):
@@ -1090,6 +1127,7 @@ def clear_venue_draft_and_inputs(
 
     empty_races = ["" for _ in COLUMNS]
     for col in COLUMNS:
+        res_cache[col] = ""
         st.session_state[f"race_{col}"] = ""
 
     ok_d, msg_d = save_venue_draft(
@@ -1129,8 +1167,11 @@ def apply_venue_to_widgets(venue: str, fallback_date: str, pull_github: bool = T
     _sync_race_keys_from_cache(venue, cur_r)
 
     races_map: Dict[str, str] = draft["races"]  # type: ignore[assignment]
+    res_cache = _ensure_race_results_cache(venue)
     for col in COLUMNS:
-        st.session_state[f"race_{col}"] = str(races_map.get(col, ""))
+        r_val = str(races_map.get(col, ""))
+        res_cache[col] = r_val
+        st.session_state[f"race_{col}"] = r_val
 
 
 if "_draft_initialized" not in st.session_state:
@@ -1174,7 +1215,7 @@ def _collect_current_inputs() -> Tuple[str, str, List[str]]:
     cur_date = st.session_state.get("race_date", default_today)
     cur_ranks = cache_to_draft_bulk_text(cur_venue)
     st.session_state["bulk_ranks_text"] = cur_ranks
-    cur_races = [st.session_state.get(f"race_{col}", "") for col in COLUMNS]
+    cur_races = _get_current_race_inputs(cur_venue)
     return cur_date, cur_ranks, cur_races
 
 
@@ -1218,11 +1259,11 @@ def reload_draft_from_github() -> Tuple[bool, str]:
     return True, f"GitHub から最新ドラフトを再読込しました（{cur_venue}）。"
 
 
+# --- 共通ヘッダー（タイトル・開催場・ページ切替） ---
 st.title("🚤 競艇当てるくん")
 
 selected_venue = st.session_state["selected_venue"]
 
-st.caption("よく使う開催場（切替時に前の開催場ドラフトを GitHub 自動保存）")
 q_cols = st.columns(len(QUICK_VENUES))
 for idx, v_name in enumerate(QUICK_VENUES):
     with q_cols[idx]:
@@ -1252,417 +1293,438 @@ selected_venue = st.session_state["selected_venue"]
 past_df = load_past_df(selected_venue)
 v_cache = _ensure_venue_rank_cache(selected_venue)
 m_cache, e_cache = _ensure_venue_motor_exhibit_cache(selected_venue)
+race_inputs: List[str] = _get_current_race_inputs(selected_venue)
+race_date = str(st.session_state.get("race_date", default_today))
 
-col_v1, col_v2 = st.columns([2, 3])
-with col_v1:
-    st.info(f"現在の選択開催場：**{selected_venue}**（過去データ：{len(past_df)}件）")
-    prev_race_date = str(st.session_state.get("race_date", default_today))
-    race_date = st.text_input("対象日（YYYY-MM-DD）", value=prev_race_date)
-    if race_date != prev_race_date:
-        st.session_state["race_date"] = race_date
-        ok_d_chg, msg_d_chg = sync_all_draft_and_meta_to_github(
-            venue=selected_venue,
-            race_date=race_date,
-            target_race_no=int(st.session_state.get("target_race_no", 1)),
-            push_github=True,
-        )
-        st.session_state["last_draft_sync_status"] = (ok_d_chg, msg_d_chg)
-
-    btn_d1, btn_d2 = st.columns(2)
-    with btn_d1:
-        if st.button("☁️ ドラフト保存", key="save_draft_btn", width="stretch"):
-            cur_d, cur_rk, cur_rc = _collect_current_inputs()
-            ok_d, msg_d = save_venue_draft(
-                venue=selected_venue,
-                race_date=cur_d,
-                bulk_ranks=cur_rk,
-                race_inputs=cur_rc,
-                push_github=True,
-            )
-            sync_all_draft_and_meta_to_github(
-                venue=selected_venue,
-                race_date=cur_d,
-                target_race_no=int(st.session_state.get("target_race_no", 1)),
-                push_github=False,
-            )
-            st.session_state["last_draft_sync_status"] = (ok_d, msg_d)
-            st.rerun()
-    with btn_d2:
-        if st.button("🔄 最新ドラフト再読込", key="reload_draft_btn", width="stretch"):
-            ok_r, msg_r = reload_draft_from_github()
-            st.session_state["last_draft_sync_status"] = (ok_r, msg_r)
-            st.rerun()
-
-    if "last_draft_sync_status" in st.session_state:
-        ok_s, msg_s = st.session_state["last_draft_sync_status"]
-        (st.success if ok_s else st.warning)(msg_s)
-
-with col_v2:
-    csv_bytes = past_df.to_csv(index=False, encoding="utf-8-sig").encode("utf-8-sig")
-    st.download_button(
-        label=f"⬇️ {selected_venue} 過去データCSVをダウンロード",
-        data=csv_bytes,
-        file_name=f"{selected_venue}.csv",
-        mime="text/csv",
-    )
-    uploaded_csv = st.file_uploader(
-        f"{selected_venue}.csv を差し替えアップロード",
-        type=["csv"],
-        key=f"upload_{selected_venue}",
-    )
-    if uploaded_csv is not None:
-        try:
-            up_df = pd.read_csv(uploaded_csv, dtype=str).fillna("")
-            for c in ["date", "race_no", "sanrentan", "raw_input"]:
-                if c not in up_df.columns:
-                    up_df[c] = ""
-            ok, msg = save_past_df(
-                selected_venue,
-                up_df[["date", "race_no", "sanrentan", "raw_input"]],
-            )
-            past_df = load_past_df(selected_venue)
-            (st.success if ok else st.warning)(msg)
-        except Exception as e:
-            st.error(f"CSV読み込みエラー: {e}")
-
-with st.expander(f"現在の過去データ（{selected_venue}：{len(past_df)}件）を表示", expanded=False):
-    st.dataframe(past_df, width="stretch")
+page_mode = st.radio(
+    "表示ページ",
+    options=["🎯 予想・入力", "📊 成績・グラフ", "☁️ データ・保存"],
+    horizontal=True,
+    key="active_page",
+    label_visibility="collapsed",
+)
 
 st.divider()
 
-st.caption("対象レース選択（1R〜12R ／ ✅:ランク済 🏁:結果済）")
-race_btn_cols = st.columns(12)
-for r_num in range(1, 13):
-    with race_btn_cols[r_num - 1]:
-        is_current = st.session_state["target_race_no"] == r_num
+# ==================== ページ1：🎯 予想・入力 ====================
+if page_mode == "🎯 予想・入力":
+    st.caption("対象レース選択（1R〜12R ／ ✅:ランク済 🏁:結果済）")
+    race_btn_cols = st.columns(12)
+    for r_num in range(1, 13):
+        with race_btn_cols[r_num - 1]:
+            is_current = st.session_state["target_race_no"] == r_num
 
-        r_rank_map = v_cache.get(r_num, {})
-        has_rank = any(
-            str(r_rank_map.get(b_no, "")).strip().upper() in RANK_SCORE_MAP
-            for b_no in range(1, 7)
-        )
-        raw_res = str(st.session_state.get(f"race_{COLUMNS[r_num - 1]}", "")).strip()
-        has_result = bool(normalize_sanrentan(raw_res))
-
-        badges = ""
-        if has_rank:
-            badges += "✅"
-        if has_result:
-            badges += "🏁"
-
-        if st.button(
-            f"{r_num}R{badges}",
-            key=f"pick_race_{r_num}",
-            type="primary" if is_current else "secondary",
-            width="stretch",
-        ):
-            _set_target_race(r_num)
-            st.rerun()
-
-target_race_no = int(st.session_state["target_race_no"])
-target_race_idx = target_race_no - 1
-
-st.subheader(f"🏅 選手ランク選択（{target_race_no}R・1〜6号艇リスト）")
-upper_pair_cols = st.columns(2)
-upper_changed = False
-
-for col_idx, boat_range in enumerate([range(1, 4), range(4, 7)]):
-    with upper_pair_cols[col_idx]:
-        for boat_no in boat_range:
-            s_key = rank_pick_key(selected_venue, target_race_no, boat_no)
-            l_key = light_rank_pick_key(selected_venue, target_race_no, boat_no)
-            cached_val = str(v_cache[target_race_no].get(boat_no, "")).strip().upper()
-            if cached_val not in RANK_CHOICES:
-                cached_val = ""
-            if s_key not in st.session_state:
-                st.session_state[s_key] = cached_val
-
-            picked = st.selectbox(
-                f"{boat_no}号艇",
-                options=RANK_CHOICES,
-                key=s_key,
+            r_rank_map = v_cache.get(r_num, {})
+            has_rank = any(
+                str(r_rank_map.get(b_no, "")).strip().upper() in RANK_SCORE_MAP
+                for b_no in range(1, 7)
             )
-            if picked != cached_val:
-                v_cache[target_race_no][boat_no] = picked
-                st.session_state[l_key] = picked
-                upper_changed = True
+            raw_res = str(race_inputs[r_num - 1] if r_num - 1 < len(race_inputs) else "").strip()
+            has_result = bool(normalize_sanrentan(raw_res))
 
-if upper_changed:
-    st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
-    st.rerun()
+            badges = ""
+            if has_rank:
+                badges += "✅"
+            if has_result:
+                badges += "🏁"
 
-with st.expander("📋 レース別ランクをリスト選択（省スペース・軽量）", expanded=False):
-    p_cols = st.columns(4)
-    p_items = [("全A1", "A1"), ("全A2", "A2"), ("全B1", "B1"), ("クリア", "")]
-    for idx, (lbl, val) in enumerate(p_items):
-        with p_cols[idx]:
-            if st.button(lbl, key=f"light_preset_{selected_venue}_{idx}", width="stretch"):
-                st.session_state["_pending_preset_rank"] = val
+            if st.button(
+                f"{r_num}R{badges}",
+                key=f"pick_race_{r_num}",
+                type="primary" if is_current else "secondary",
+                width="stretch",
+            ):
+                _set_target_race(r_num)
                 st.rerun()
 
-    st.caption("編集するレース（iPhoneでもタップしやすい横並び選択）")
-    edit_r_no = st.radio(
-        "編集するレース",
-        options=list(range(1, 13)),
-        format_func=lambda n: f"{n}R",
-        horizontal=True,
-        label_visibility="collapsed",
-        key=f"light_edit_race_{selected_venue}",
-    )
+    target_race_no = int(st.session_state["target_race_no"])
+    target_race_idx = target_race_no - 1
 
-    prev_edit_r = st.session_state.get(f"_prev_edit_r_{selected_venue}")
-    if prev_edit_r != edit_r_no:
-        st.session_state[f"_prev_edit_r_{selected_venue}"] = edit_r_no
-        for b_init in range(1, 7):
-            c_init = str(v_cache[edit_r_no].get(b_init, "")).strip().upper()
-            st.session_state[light_rank_pick_key(selected_venue, edit_r_no, b_init)] = (
-                c_init if c_init in RANK_CHOICES else ""
-            )
-
-    lower_pair_cols = st.columns(2)
-    lower_changed = False
+    st.subheader(f"🏅 選手ランク選択（{target_race_no}R・1〜6号艇リスト）")
+    upper_pair_cols = st.columns(2)
+    upper_changed = False
 
     for col_idx, boat_range in enumerate([range(1, 4), range(4, 7)]):
-        with lower_pair_cols[col_idx]:
-            for b_no in boat_range:
-                l_key = light_rank_pick_key(selected_venue, edit_r_no, b_no)
-                cached_val = str(v_cache[edit_r_no].get(b_no, "")).strip().upper()
+        with upper_pair_cols[col_idx]:
+            for boat_no in boat_range:
+                s_key = rank_pick_key(selected_venue, target_race_no, boat_no)
+                l_key = light_rank_pick_key(selected_venue, target_race_no, boat_no)
+                cached_val = str(v_cache[target_race_no].get(boat_no, "")).strip().upper()
                 if cached_val not in RANK_CHOICES:
                     cached_val = ""
-                if l_key not in st.session_state:
-                    st.session_state[l_key] = cached_val
+                if s_key not in st.session_state:
+                    st.session_state[s_key] = cached_val
 
                 picked = st.selectbox(
-                    f"{b_no}号艇",
+                    f"{boat_no}号艇",
                     options=RANK_CHOICES,
-                    key=l_key,
+                    key=s_key,
                 )
                 if picked != cached_val:
-                    v_cache[edit_r_no][b_no] = picked
-                    if edit_r_no == target_race_no:
-                        st.session_state["_pending_upper_sync"] = True
-                    lower_changed = True
+                    v_cache[target_race_no][boat_no] = picked
+                    st.session_state[l_key] = picked
+                    upper_changed = True
 
-    if lower_changed:
+    if upper_changed:
         st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
         st.rerun()
 
-with st.expander(f"⚙️ モーター番号・展示タイム入力（{target_race_no}R・任意）", expanded=False):
-    st.radio(
-        "モーター番号の順位基準",
-        options=["番号が小さい順（昇順）", "番号が大きい順（降順）"],
-        horizontal=True,
-        key=motor_order_key(selected_venue),
+    with st.expander("📋 レース別ランクをリスト選択（省スペース・軽量）", expanded=False):
+        p_cols = st.columns(4)
+        p_items = [("全A1", "A1"), ("全A2", "A2"), ("全B1", "B1"), ("クリア", "")]
+        for idx, (lbl, val) in enumerate(p_items):
+            with p_cols[idx]:
+                if st.button(lbl, key=f"light_preset_{selected_venue}_{idx}", width="stretch"):
+                    st.session_state["_pending_preset_rank"] = val
+                    st.rerun()
+
+        st.caption("編集するレース（iPhoneでもタップしやすい横並び選択）")
+        edit_r_no = st.radio(
+            "編集するレース",
+            options=list(range(1, 13)),
+            format_func=lambda n: f"{n}R",
+            horizontal=True,
+            label_visibility="collapsed",
+            key=f"light_edit_race_{selected_venue}",
+        )
+
+        prev_edit_r = st.session_state.get(f"_prev_edit_r_{selected_venue}")
+        if prev_edit_r != edit_r_no:
+            st.session_state[f"_prev_edit_r_{selected_venue}"] = edit_r_no
+            for b_init in range(1, 7):
+                c_init = str(v_cache[edit_r_no].get(b_init, "")).strip().upper()
+                st.session_state[light_rank_pick_key(selected_venue, edit_r_no, b_init)] = (
+                    c_init if c_init in RANK_CHOICES else ""
+                )
+
+        lower_pair_cols = st.columns(2)
+        lower_changed = False
+
+        for col_idx, boat_range in enumerate([range(1, 4), range(4, 7)]):
+            with lower_pair_cols[col_idx]:
+                for b_no in boat_range:
+                    l_key = light_rank_pick_key(selected_venue, edit_r_no, b_no)
+                    cached_val = str(v_cache[edit_r_no].get(b_no, "")).strip().upper()
+                    if cached_val not in RANK_CHOICES:
+                        cached_val = ""
+                    if l_key not in st.session_state:
+                        st.session_state[l_key] = cached_val
+
+                    picked = st.selectbox(
+                        f"{b_no}号艇",
+                        options=RANK_CHOICES,
+                        key=l_key,
+                    )
+                    if picked != cached_val:
+                        v_cache[edit_r_no][b_no] = picked
+                        if edit_r_no == target_race_no:
+                            st.session_state["_pending_upper_sync"] = True
+                        lower_changed = True
+
+        if lower_changed:
+            st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
+            st.rerun()
+
+    with st.expander(f"⚙️ モーター番号・展示タイム入力（{target_race_no}R・任意）", expanded=False):
+        st.radio(
+            "モーター番号の順位基準",
+            options=["番号が小さい順（昇順）", "番号が大きい順（降順）"],
+            horizontal=True,
+            key=motor_order_key(selected_venue),
+        )
+
+        me_changed = False
+        for boat_no in range(1, 7):
+            c_no, c_ex = st.columns([1, 1.2])
+            mn_key = motor_num_key(selected_venue, target_race_no, boat_no)
+            ex_key = exhibit_pick_key(selected_venue, target_race_no, boat_no)
+
+            cur_m_cached = str(m_cache[target_race_no].get(boat_no, "")).strip()
+            cur_e_cached = str(e_cache[target_race_no].get(boat_no, "")).strip()
+
+            if mn_key not in st.session_state:
+                st.session_state[mn_key] = cur_m_cached
+            if ex_key not in st.session_state:
+                st.session_state[ex_key] = cur_e_cached
+
+            with c_no:
+                no_val = st.text_input(
+                    f"{boat_no}号艇 モーター番号",
+                    key=mn_key,
+                    placeholder="例: 24",
+                ).strip()
+            with c_ex:
+                ex_val = st.text_input(
+                    f"{boat_no}号艇 展示タイム(秒)",
+                    key=ex_key,
+                    placeholder="例: 6.72",
+                ).strip()
+
+            if no_val != cur_m_cached:
+                m_cache[target_race_no][boat_no] = no_val
+                me_changed = True
+            if ex_val != cur_e_cached:
+                e_cache[target_race_no][boat_no] = ex_val
+                me_changed = True
+
+        if me_changed:
+            st.rerun()
+
+    motor_ascending = _is_motor_ascending(selected_venue)
+    current_race_motors: Dict[str, object] = _get_race_motors_dict(selected_venue, target_race_no)
+    current_race_exhibits: Dict[str, Optional[float]] = _get_race_exhibits_dict(selected_venue, target_race_no)
+    parsed_race_ranks = cache_to_matrix(selected_venue)
+    st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
+
+    st.subheader("📝 レース結果入力（r1〜r12）")
+    res_cache = _ensure_race_results_cache(selected_venue)
+    cols_top = st.columns(6)
+    for i in range(6):
+        with cols_top[i]:
+            val = st.text_input(COLUMNS[i].upper(), key=f"race_{COLUMNS[i]}", placeholder="例: 1-2-3")
+            res_cache[COLUMNS[i]] = val
+            race_inputs[i] = val
+
+    cols_bot = st.columns(6)
+    for i in range(6, 12):
+        with cols_bot[i - 6]:
+            val = st.text_input(COLUMNS[i].upper(), key=f"race_{COLUMNS[i]}", placeholder="例: 2-4-1")
+            res_cache[COLUMNS[i]] = val
+            race_inputs[i] = val
+
+    stats_df, combo_cnt = compute_stats(past_df)
+
+    favorites, dark_horses = predict_sanrentan(
+        stats_df=stats_df,
+        combo_cnt=combo_cnt,
+        race_inputs=race_inputs,
+        parsed_race_ranks=parsed_race_ranks,
+        target_race_idx=target_race_idx,
+        race_motors=current_race_motors,
+        race_exhibits=current_race_exhibits,
+        motor_ascending=motor_ascending,
     )
 
-    me_changed = False
-    for boat_no in range(1, 7):
-        c_no, c_ex = st.columns([1, 1.2])
-        mn_key = motor_num_key(selected_venue, target_race_no, boat_no)
-        ex_key = exhibit_pick_key(selected_venue, target_race_no, boat_no)
+    st.subheader(f"🔎 予想結果：{target_race_no}R")
+    col_p1, col_p2 = st.columns(2)
+    with col_p1:
+        st.markdown(f"#### 🎯 本命候補（上位5件・{target_race_no}R）")
+        if favorites:
+            st.table(pd.DataFrame(favorites))
+        else:
+            st.info("過去データを追加すると予想候補が表示されます。")
 
-        cur_m_cached = str(m_cache[target_race_no].get(boat_no, "")).strip()
-        cur_e_cached = str(e_cache[target_race_no].get(boat_no, "")).strip()
+    with col_p2:
+        st.markdown(f"#### 💥 大穴候補（上位3件・{target_race_no}R）")
+        if dark_horses:
+            st.table(pd.DataFrame(dark_horses))
+        else:
+            st.info("データが蓄積されると大穴候補が表示されます。")
 
-        if mn_key not in st.session_state:
-            st.session_state[mn_key] = cur_m_cached
-        if ex_key not in st.session_state:
-            st.session_state[ex_key] = cur_e_cached
+    current_race_raw = race_inputs[target_race_idx] if 0 <= target_race_idx < len(race_inputs) else ""
+    hit_info = judge_race_hit(current_race_raw, favorites, dark_horses)
 
-        with c_no:
-            no_val = st.text_input(
-                f"{boat_no}号艇 モーター番号",
-                key=mn_key,
-                placeholder="例: 24",
-            ).strip()
-        with c_ex:
-            ex_val = st.text_input(
-                f"{boat_no}号艇 展示タイム(秒)",
-                key=ex_key,
-                placeholder="例: 6.72",
-            ).strip()
-
-        if no_val != cur_m_cached:
-            m_cache[target_race_no][boat_no] = no_val
-            me_changed = True
-        if ex_val != cur_e_cached:
-            e_cache[target_race_no][boat_no] = ex_val
-            me_changed = True
-
-    if me_changed:
-        st.rerun()
-
-motor_ascending = _is_motor_ascending(selected_venue)
-current_race_motors: Dict[str, object] = _get_race_motors_dict(selected_venue, target_race_no)
-current_race_exhibits: Dict[str, Optional[float]] = _get_race_exhibits_dict(selected_venue, target_race_no)
-
-parsed_race_ranks = cache_to_matrix(selected_venue)
-st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
-
-st.subheader("📝 レース結果入力（r1〜r12）")
-race_inputs: List[str] = []
-cols_top = st.columns(6)
-for i in range(6):
-    with cols_top[i]:
-        val = st.text_input(COLUMNS[i].upper(), key=f"race_{COLUMNS[i]}", placeholder="例: 1-2-3")
-        race_inputs.append(val)
-
-cols_bot = st.columns(6)
-for i in range(6, 12):
-    with cols_bot[i - 6]:
-        val = st.text_input(COLUMNS[i].upper(), key=f"race_{COLUMNS[i]}", placeholder="例: 2-4-1")
-        race_inputs.append(val)
-
-stats_df, combo_cnt = compute_stats(past_df)
-
-favorites, dark_horses = predict_sanrentan(
-    stats_df=stats_df,
-    combo_cnt=combo_cnt,
-    race_inputs=race_inputs,
-    parsed_race_ranks=parsed_race_ranks,
-    target_race_idx=target_race_idx,
-    race_motors=current_race_motors,
-    race_exhibits=current_race_exhibits,
-    motor_ascending=motor_ascending,
-)
-
-st.subheader(f"🔎 予想結果：{target_race_no}R")
-col_p1, col_p2 = st.columns(2)
-with col_p1:
-    st.markdown(f"#### 🎯 本命候補（上位5件・{target_race_no}R）")
-    if favorites:
-        st.table(pd.DataFrame(favorites))
+    st.markdown(f"#### 🎯 的中判定（{target_race_no}R）")
+    if hit_info["status"] == "pending":
+        st.caption(f"{target_race_no}R の着順結果（{COLUMNS[target_race_idx].upper()}）を入力すると的中判定が表示されます。")
     else:
-        st.info("過去データを追加すると予想候補が表示されます。")
+        actual_str = str(hit_info["actual"])
+        fav_ex = hit_info["fav_exact"]  # type: ignore[assignment]
+        hole_ex = hit_info["hole_exact"]  # type: ignore[assignment]
+        fav_tr = hit_info["fav_trio"]  # type: ignore[assignment]
+        hole_tr = hit_info["hole_trio"]  # type: ignore[assignment]
 
-with col_p2:
-    st.markdown(f"#### 💥 大穴候補（上位3件・{target_race_no}R）")
-    if dark_horses:
-        st.table(pd.DataFrame(dark_horses))
-    else:
-        st.info("データが蓄積されると大穴候補が表示されます。")
+        if fav_ex or hole_ex:
+            hits_msg = []
+            if fav_ex:
+                hits_msg.append(f"本命候補で3連単的中（{', '.join(fav_ex)}）")
+            if hole_ex:
+                hits_msg.append(f"大穴候補で3連単的中（{', '.join(hole_ex)}）")
+            st.success(f"🎉 **{target_race_no}R 結果：{actual_str}** → " + " / ".join(hits_msg))
+        elif fav_tr or hole_tr:
+            trio_msg = []
+            if fav_tr:
+                trio_msg.append(f"本命候補に同3艇あり（{', '.join(fav_tr)}）")
+            if hole_tr:
+                trio_msg.append(f"大穴候補に同3艇あり（{', '.join(hole_tr)}）")
+            st.info(f"✨ **{target_race_no}R 結果：{actual_str}** → 3連単は不的中ですが、" + " / ".join(trio_msg))
+        else:
+            st.warning(f"❌ **{target_race_no}R 結果：{actual_str}** → 今回の本命・大穴候補には該当なし（不的中）")
 
-current_race_raw = race_inputs[target_race_idx] if 0 <= target_race_idx < len(race_inputs) else ""
-hit_info = judge_race_hit(current_race_raw, favorites, dark_horses)
-
-st.markdown(f"#### 🎯 的中判定（{target_race_no}R）")
-if hit_info["status"] == "pending":
-    st.caption(f"{target_race_no}R の着順結果（{COLUMNS[target_race_idx].upper()}）を入力すると的中判定が表示されます。")
-else:
-    actual_str = str(hit_info["actual"])
-    fav_ex = hit_info["fav_exact"]  # type: ignore[assignment]
-    hole_ex = hit_info["hole_exact"]  # type: ignore[assignment]
-    fav_tr = hit_info["fav_trio"]  # type: ignore[assignment]
-    hole_tr = hit_info["hole_trio"]  # type: ignore[assignment]
-
-    if fav_ex or hole_ex:
-        hits_msg = []
-        if fav_ex:
-            hits_msg.append(f"本命候補で3連単的中（{', '.join(fav_ex)}）")
-        if hole_ex:
-            hits_msg.append(f"大穴候補で3連単的中（{', '.join(hole_ex)}）")
-        st.success(f"🎉 **{target_race_no}R 結果：{actual_str}** → " + " / ".join(hits_msg))
-    elif fav_tr or hole_tr:
-        trio_msg = []
-        if fav_tr:
-            trio_msg.append(f"本命候補に同3艇あり（{', '.join(fav_tr)}）")
-        if hole_tr:
-            trio_msg.append(f"大穴候補に同3艇あり（{', '.join(hole_tr)}）")
-        st.info(f"✨ **{target_race_no}R 結果：{actual_str}** → 3連単は不的中ですが、" + " / ".join(trio_msg))
-    else:
-        st.warning(f"❌ **{target_race_no}R 結果：{actual_str}** → 今回の本命・大穴候補には該当なし（不的中）")
-
-st.markdown("#### 📋 1R〜12R 的中・不的中一覧（結果入力済み）")
-hit_summary_df = build_hit_summary_df(
-    venue=selected_venue,
-    stats_df=stats_df,
-    combo_cnt=combo_cnt,
-    race_inputs=race_inputs,
-    parsed_race_ranks=parsed_race_ranks,
-    motor_ascending=motor_ascending,
-)
-if not hit_summary_df.empty:
-    st.dataframe(hit_summary_df, width="stretch", hide_index=True)
-else:
-    st.caption("r1〜r12 に着順結果を入力すると、入力済みレースの的中・不的中一覧が表示されます。")
-
-st.subheader("📊 艇番別 過去成績集計＆グラフ")
-st.dataframe(stats_df, width="stretch", hide_index=True)
-
-if not stats_df.empty and int(stats_df["3連対数"].sum()) > 0:
-    melted_df = stats_df.melt(
-        id_vars=["艇番"],
-        value_vars=["1着", "2着", "3着"],
-        var_name="着順",
-        value_name="回数",
+    st.markdown("#### 📋 1R〜12R 的中・不的中一覧（結果入力済み）")
+    hit_summary_df = build_hit_summary_df(
+        venue=selected_venue,
+        stats_df=stats_df,
+        combo_cnt=combo_cnt,
+        race_inputs=race_inputs,
+        parsed_race_ranks=parsed_race_ranks,
+        motor_ascending=motor_ascending,
     )
-    col_g1, col_g2 = st.columns(2)
-    with col_g1:
-        st.markdown("##### 着順別回数（1着・2着・3着）")
-        chart_123 = (
-            alt.Chart(melted_df)
-            .mark_bar()
-            .encode(
-                x=alt.X("艇番:N", sort=None, title="艇番", axis=alt.Axis(labelAngle=0)),
-                y=alt.Y("回数:Q", title="回数"),
-                color=alt.Color("着順:N", title="着順"),
-                xOffset="着順:N",
-            )
-            .properties(height=240)
-        )
-        st.altair_chart(chart_123, use_container_width=True)
+    if not hit_summary_df.empty:
+        st.dataframe(hit_summary_df, width="stretch", hide_index=True)
+    else:
+        st.caption("r1〜r12 に着順結果を入力すると、入力済みレースの的中・不的中一覧が表示されます。")
 
-    with col_g2:
-        st.markdown("##### 3連率（%）")
-        chart_rate3 = (
-            alt.Chart(stats_df)
-            .mark_bar()
-            .encode(
-                x=alt.X("艇番:N", sort=None, title="艇番", axis=alt.Axis(labelAngle=0)),
-                y=alt.Y("3連率(%):Q", title="3連率(%)"),
-            )
-            .properties(height=240)
+# ==================== ページ2：📊 成績・グラフ ====================
+elif page_mode == "📊 成績・グラフ":
+    stats_df, _ = compute_stats(past_df)
+    st.subheader(f"📊 {selected_venue} 艇番別 過去成績集計＆グラフ（{len(past_df)}件）")
+    st.dataframe(stats_df, width="stretch", hide_index=True)
+
+    if not stats_df.empty and int(stats_df["3連対数"].sum()) > 0:
+        melted_df = stats_df.melt(
+            id_vars=["艇番"],
+            value_vars=["1着", "2着", "3着"],
+            var_name="着順",
+            value_name="回数",
         )
-        st.altair_chart(chart_rate3, use_container_width=True)
+        col_g1, col_g2 = st.columns(2)
+        with col_g1:
+            st.markdown("##### 着順別回数（1着・2着・3着）")
+            chart_123 = (
+                alt.Chart(melted_df)
+                .mark_bar()
+                .encode(
+                    x=alt.X("艇番:N", sort=None, title="艇番", axis=alt.Axis(labelAngle=0)),
+                    y=alt.Y("回数:Q", title="回数"),
+                    color=alt.Color("着順:N", title="着順"),
+                    xOffset="着順:N",
+                )
+                .properties(height=240)
+            )
+            st.altair_chart(chart_123, use_container_width=True)
+
+        with col_g2:
+            st.markdown("##### 3連率（%）")
+            chart_rate3 = (
+                alt.Chart(stats_df)
+                .mark_bar()
+                .encode(
+                    x=alt.X("艇番:N", sort=None, title="艇番", axis=alt.Axis(labelAngle=0)),
+                    y=alt.Y("3連率(%):Q", title="3連率(%)"),
+                )
+                .properties(height=240)
+            )
+            st.altair_chart(chart_rate3, use_container_width=True)
+    else:
+        st.info("過去データが蓄積されると、艇番別の着順グラフと3連率グラフが表示されます。")
+
+# ==================== ページ3：☁️ データ・保存 ====================
 else:
-    st.info("過去データが蓄積されると、艇番別の着順グラフと3連率グラフが表示されます。")
+    st.subheader(f"☁️ {selected_venue} ドラフト同期・過去データ管理")
 
-st.divider()
-st.subheader("➕ 過去データに足し算（GitHub 自動保存）")
-if st.button("➕ 入力したレース結果を過去データに足し算して保存", type="primary"):
-    new_rows = []
-    for idx, raw_val in enumerate(race_inputs):
-        norm = normalize_sanrentan(raw_val)
-        if norm:
-            new_rows.append({
-                "date": race_date,
-                "race_no": f"{idx + 1}R",
-                "sanrentan": norm,
-                "raw_input": raw_val.strip(),
-            })
+    col_v1, col_v2 = st.columns([2, 3])
+    with col_v1:
+        st.info(f"現在の選択開催場：**{selected_venue}**（過去データ：{len(past_df)}件）")
+        prev_race_date = str(st.session_state.get("race_date", default_today))
+        new_race_date = st.text_input("対象日（YYYY-MM-DD）", value=prev_race_date)
+        if new_race_date != prev_race_date:
+            st.session_state["race_date"] = new_race_date
+            race_date = new_race_date
+            ok_d_chg, msg_d_chg = sync_all_draft_and_meta_to_github(
+                venue=selected_venue,
+                race_date=race_date,
+                target_race_no=int(st.session_state.get("target_race_no", 1)),
+                push_github=True,
+            )
+            st.session_state["last_draft_sync_status"] = (ok_d_chg, msg_d_chg)
 
-    if not new_rows:
-        st.warning("有効な3連単データ（例: 1-2-3 または 123）が1件も入力されていません。")
-    else:
-        updated_df = pd.concat([past_df, pd.DataFrame(new_rows)], ignore_index=True)
-        ok_csv, msg_csv = save_past_df(selected_venue, updated_df)
-        ok_clr, msg_clr = clear_venue_draft_and_inputs(
-            venue=selected_venue,
-            race_date=race_date,
-            target_race_no=target_race_no,
-            push_github=True,
+        btn_d1, btn_d2 = st.columns(2)
+        with btn_d1:
+            if st.button("☁️ ドラフト保存", key="save_draft_btn", width="stretch"):
+                cur_d, cur_rk, cur_rc = _collect_current_inputs()
+                ok_d, msg_d = save_venue_draft(
+                    venue=selected_venue,
+                    race_date=cur_d,
+                    bulk_ranks=cur_rk,
+                    race_inputs=cur_rc,
+                    push_github=True,
+                )
+                sync_all_draft_and_meta_to_github(
+                    venue=selected_venue,
+                    race_date=cur_d,
+                    target_race_no=int(st.session_state.get("target_race_no", 1)),
+                    push_github=False,
+                )
+                st.session_state["last_draft_sync_status"] = (ok_d, msg_d)
+                st.rerun()
+        with btn_d2:
+            if st.button("🔄 最新ドラフト再読込", key="reload_draft_btn", width="stretch"):
+                ok_r, msg_r = reload_draft_from_github()
+                st.session_state["last_draft_sync_status"] = (ok_r, msg_r)
+                st.rerun()
+
+        if "last_draft_sync_status" in st.session_state:
+            ok_s, msg_s = st.session_state["last_draft_sync_status"]
+            (st.success if ok_s else st.warning)(msg_s)
+
+    with col_v2:
+        csv_bytes = past_df.to_csv(index=False, encoding="utf-8-sig").encode("utf-8-sig")
+        st.download_button(
+            label=f"⬇️ {selected_venue} 過去データCSVをダウンロード",
+            data=csv_bytes,
+            file_name=f"{selected_venue}.csv",
+            mime="text/csv",
         )
-        st.session_state["last_save_status"] = (
-            ok_csv and ok_clr,
-            f"{msg_csv} / ドラフト初期化：{msg_clr}",
-            len(new_rows),
+        uploaded_csv = st.file_uploader(
+            f"{selected_venue}.csv を差し替えアップロード",
+            type=["csv"],
+            key=f"upload_{selected_venue}",
         )
-        st.rerun()
+        if uploaded_csv is not None:
+            try:
+                up_df = pd.read_csv(uploaded_csv, dtype=str).fillna("")
+                for c in ["date", "race_no", "sanrentan", "raw_input"]:
+                    if c not in up_df.columns:
+                        up_df[c] = ""
+                ok, msg = save_past_df(
+                    selected_venue,
+                    up_df[["date", "race_no", "sanrentan", "raw_input"]],
+                )
+                past_df = load_past_df(selected_venue)
+                (st.success if ok else st.warning)(msg)
+            except Exception as e:
+                st.error(f"CSV読み込みエラー: {e}")
 
-if "last_save_status" in st.session_state:
-    ok, msg, added_cnt = st.session_state["last_save_status"]
-    if ok:
-        st.success(f"{added_cnt}件を過去データに足し算し、ドラフトを空にしました。{msg}")
-    else:
-        st.error(f"{added_cnt}件を足し算しましたが、保存・同期で問題が起きました：{msg}")
+    with st.expander(f"現在の過去データ（{selected_venue}：{len(past_df)}件）を表示", expanded=False):
+        st.dataframe(past_df, width="stretch")
+
+    st.divider()
+    st.subheader("➕ 過去データに足し算（GitHub 自動保存）")
+    if st.button("➕ 入力したレース結果を過去データに足し算して保存", type="primary"):
+        new_rows = []
+        for idx, raw_val in enumerate(race_inputs):
+            norm = normalize_sanrentan(raw_val)
+            if norm:
+                new_rows.append({
+                    "date": race_date,
+                    "race_no": f"{idx + 1}R",
+                    "sanrentan": norm,
+                    "raw_input": raw_val.strip(),
+                })
+
+        if not new_rows:
+            st.warning("有効な3連単データ（例: 1-2-3 または 123）が1件も入力されていません。")
+        else:
+            updated_df = pd.concat([past_df, pd.DataFrame(new_rows)], ignore_index=True)
+            ok_csv, msg_csv = save_past_df(selected_venue, updated_df)
+            ok_clr, msg_clr = clear_venue_draft_and_inputs(
+                venue=selected_venue,
+                race_date=race_date,
+                target_race_no=int(st.session_state.get("target_race_no", 1)),
+                push_github=True,
+            )
+            st.session_state["last_save_status"] = (
+                ok_csv and ok_clr,
+                f"{msg_csv} / ドラフト初期化：{msg_clr}",
+                len(new_rows),
+            )
+            st.rerun()
+
+    if "last_save_status" in st.session_state:
+        ok, msg, added_cnt = st.session_state["last_save_status"]
+        if ok:
+            st.success(f"{added_cnt}件を過去データに足し算し、ドラフトを空にしました。{msg}")
+        else:
+            st.error(f"{added_cnt}件を足し算しましたが、保存・同期で問題が起きました：{msg}")
 # ==================== [3/3 END] ====================
