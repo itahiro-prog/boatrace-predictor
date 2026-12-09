@@ -594,7 +594,7 @@ if "_draft_initialized" not in st.session_state:
         pull_github=True,
     )
 
-# ウィジェット生成前に保留プリセットを安全に反映（全キーを一括更新）
+# ウィジェット生成前に保留プリセット・保留同期を安全に反映
 if "_pending_preset_rank" in st.session_state:
     p_val = str(st.session_state.pop("_pending_preset_rank"))
     cur_v_p = st.session_state.get("selected_venue", "常滑")
@@ -605,6 +605,11 @@ if "_pending_preset_rank" in st.session_state:
             st.session_state[rank_pick_key(cur_v_p, r_i, b_i)] = p_val
             st.session_state[light_rank_pick_key(cur_v_p, r_i, b_i)] = p_val
     st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(cur_v_p)
+
+if st.session_state.pop("_pending_upper_sync", False):
+    cur_v_u = st.session_state.get("selected_venue", "常滑")
+    cur_r_u = int(st.session_state.get("target_race_no", 1))
+    _sync_cache_to_widget_keys(cur_v_u, cur_r_u)
 
 
 def _set_target_race(race_num: int) -> None:
@@ -829,7 +834,6 @@ with st.expander("📋 レース別ランクをリスト選択（省スペース
     for col_idx, boat_range in enumerate([range(1, 4), range(4, 7)]):
         with lower_pair_cols[col_idx]:
             for b_no in boat_range:
-                m_key = rank_pick_key(selected_venue, edit_r_no, b_no)
                 l_key = light_rank_pick_key(selected_venue, edit_r_no, b_no)
                 cached_val = str(v_cache[edit_r_no].get(b_no, "")).strip().upper()
                 if cached_val not in RANK_CHOICES:
@@ -844,7 +848,8 @@ with st.expander("📋 レース別ランクをリスト選択（省スペース
                 )
                 if picked != cached_val:
                     v_cache[edit_r_no][b_no] = picked
-                    st.session_state[m_key] = picked
+                    if edit_r_no == target_race_no:
+                        st.session_state["_pending_upper_sync"] = True
                     lower_changed = True
 
     if lower_changed:
