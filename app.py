@@ -14,7 +14,7 @@ import requests
 import streamlit as st
 
 st.set_page_config(
-    page_title="ボートレース 3連単予想＆過去データ管理",
+    page_title="競艇当てるくん",
     layout="wide",
 )
 
@@ -934,10 +934,10 @@ def reload_draft_from_github() -> Tuple[bool, str]:
     return True, f"GitHub から最新ドラフトを再読込しました（{cur_venue}）。"
 
 
-st.title("🚤 ボートレース 3連単予想＆過去データ管理")
+st.title("🚤 競艇当てるくん")
 
 # --- 第1章：開催場選択・ドラフト同期・過去データCSV ---
-st.header("第1章：開催場・ドラフト同期・過去データCSV")
+st.header("開催場・ドラフト同期・過去データCSV")
 selected_venue = st.session_state["selected_venue"]
 
 st.caption("よく使う開催場（切替時に前の開催場ドラフトを GitHub 自動保存）")
@@ -1046,7 +1046,7 @@ with st.expander(f"現在の過去データ（{selected_venue}：{len(past_df)}�
     st.dataframe(past_df, width="stretch")
 
 # --- 第2章：レース切替・ランク選択・レース結果・予想・的中判定・固定グラフ ---
-st.header("第2章：レース切替・出場選手ランク選択・3連単予想")
+st.header("レース切替・出場選手ランク選択・3連単予想")
 
 st.caption("対象レース選択（1R〜12R）")
 race_btn_cols = st.columns(12)
@@ -1279,7 +1279,7 @@ else:
     st.info("過去データが蓄積されると、艇番別の着順グラフと3連率グラフが表示されます。")
 
 # --- 第3章：過去データへの足し算と GitHub 自動保存＋ドラフト初期化 ---
-st.header("第3章：過去データに足し算（GitHub 自動保存）")
+st.header("過去データに足し算（GitHub 自動保存）")
 if st.button("➕ 入力したレース結果を過去データに足し算して保存", type="primary"):
     new_rows = []
     for idx, raw_val in enumerate(race_inputs):
