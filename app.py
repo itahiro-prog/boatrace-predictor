@@ -307,6 +307,16 @@ def _sync_cache_to_widget_keys(venue: str, race_no: int) -> None:
         st.session_state[light_rank_pick_key(venue, race_no, b_no)] = val
 
 
+def _sync_cache_to_light_widget_keys(venue: str, race_no: int) -> None:
+    v_cache = _ensure_venue_rank_cache(venue)
+    r_map = v_cache.get(race_no, {b_no: "" for b_no in range(1, 7)})
+    for b_no in range(1, 7):
+        val = str(r_map.get(b_no, "")).strip().upper()
+        if val not in RANK_CHOICES:
+            val = ""
+        st.session_state[light_rank_pick_key(venue, race_no, b_no)] = val
+
+
 def cache_to_matrix(venue: str) -> List[List[str]]:
     v_cache = _ensure_venue_rank_cache(venue)
     matrix: List[List[str]] = []
@@ -594,6 +604,12 @@ if "_draft_initialized" not in st.session_state:
         pull_github=True,
     )
 
+# ウィジェット生成前に保留中の同期を反映
+if st.session_state.pop("_pending_cache_sync", False):
+    cur_v_sync = st.session_state.get("selected_venue", "常滑")
+    cur_r_sync = int(st.session_state.get("target_race_no", 1))
+    _sync_cache_to_widget_keys(cur_v_sync, cur_r_sync)
+
 
 def _set_target_race(race_num: int) -> None:
     new_r = max(1, min(12, int(race_num)))
@@ -746,7 +762,7 @@ with col_v2:
 with st.expander(f"現在の過去データ（{selected_venue}：{len(past_df)}件）を表示", expanded=False):
     st.dataframe(past_df, width="stretch")
 
-# --- 第2章：レース切替・ランク選択（_ranks_cache連動）・レース結果・予想・固定グラフ ---
+# --- 第2章：レース切替・ランク選択・レース結果・予想・固定グラフ ---
 st.header("第2章：レース切替・出場選手ランク選択・3連単予想")
 
 st.caption("対象レース選択（1R〜12R）")
@@ -799,8 +815,8 @@ with st.expander("📋 レース別ランクをリスト選択（省スペース
                 for r_no in range(1, 13):
                     for b_no in range(1, 7):
                         v_cache[r_no][b_no] = val
-                _sync_cache_to_widget_keys(selected_venue, target_race_no)
                 st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
+                st.session_state["_pending_cache_sync"] = True
                 st.rerun()
 
     edit_r_no = st.selectbox(
@@ -809,7 +825,7 @@ with st.expander("📋 レース別ランクをリスト選択（省スペース
         format_func=lambda n: f"{n}R",
         key=f"light_edit_race_{selected_venue}",
     )
-    _sync_cache_to_widget_keys(selected_venue, edit_r_no)
+    _sync_cache_to_light_widget_keys(selected_venue, edit_r_no)
 
     lower_pair_cols = st.columns(2)
     race_changed_lower = False
@@ -825,7 +841,7 @@ with st.expander("📋 レース別ランクをリスト選択（省スペース
                 )
                 if picked != prev_val:
                     v_cache[edit_r_no][b_no] = picked
-                    st.session_state[rank_pick_key(selected_venue, edit_r_no, b_no)] = picked
+                    st.session_state["_pending_cache_sync"] = True
                     race_changed_lower = True
 
     if race_changed_lower:
