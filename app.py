@@ -12,6 +12,7 @@ import altair as alt
 import pandas as pd
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 
 st.set_page_config(
     page_title="競艇当てるくん",
@@ -463,7 +464,6 @@ def compute_motor_rank_bonuses(
     w_motor: float = 1.0,
     ascending: bool = True,
 ) -> Dict[str, float]:
-    """そのレースの1〜6号艇モーター番号の大小順位だけで加点マップを返す。"""
     bonuses: Dict[str, float] = {str(i): 0.0 for i in range(1, 7)}
     if not race_motors:
         return bonuses
@@ -587,7 +587,6 @@ def predict_sanrentan(
                 score_map.get(boat_str, 1.0) + RANK_SCORE_MAP[rank_code] * w_rank,
             )
 
-    # モーター番号の順位だけで加点
     motor_bonuses = compute_motor_rank_bonuses(
         race_motors=race_motors,
         w_motor=w_motor,
@@ -597,7 +596,6 @@ def predict_sanrentan(
         if m_bonus != 0.0:
             score_map[boat_str] = max(0.2, score_map.get(boat_str, 1.0) + m_bonus)
 
-    # 展示タイム（秒）による加点
     if race_exhibits:
         valid_ex = [v for v in race_exhibits.values() if v is not None and 6.0 <= v <= 7.5]
         if valid_ex:
@@ -798,19 +796,14 @@ def build_hit_summary_df(
         else:
             verdict = "❌ 不的中"
 
-        fav_top5_str = "、".join([str(x["3連単"]) for x in fav_r]) if fav_r else "-"
-        hole_top3_str = "、".join([str(x["3連単"]) for x in hole_r]) if hole_r else "-"
-
         summary_rows.append({
             "レース": f"{r_no}R",
             "結果": norm_actual,
             "判定": verdict,
-            "本命上位5": fav_top5_str,
-            "大穴上位3": hole_top3_str,
         })
 
     if not summary_rows:
-        return pd.DataFrame(columns=["レース", "結果", "判定", "本命上位5", "大穴上位3"])
+        return pd.DataFrame(columns=["レース", "結果", "判定"])
     return pd.DataFrame(summary_rows)
 # ==================== [2/3 END] ====================
 
@@ -838,9 +831,58 @@ st.markdown(
         flex-wrap: wrap !important;
         gap: 6px !important;
     }
+    div[data-testid="stHorizontalBlock"] button[kind="secondary"],
+    div[data-testid="stHorizontalBlock"] button[kind="primary"] {
+        padding-left: 2px !important;
+        padding-right: 2px !important;
+        font-size: 0.78rem !important;
+    }
     </style>
     """,
     unsafe_allow_html=True,
+)
+
+components.html(
+    """
+    <script>
+    (function() {
+        const doc = window.parent && window.parent.document ? window.parent.document : document;
+
+        function applyNumericInputMode() {
+            const inputs = doc.querySelectorAll('input[type="text"]');
+            inputs.forEach((inp) => {
+                const ph = (inp.getAttribute("placeholder") || "").trim();
+                const aria = (inp.getAttribute("aria-label") || "").trim();
+
+                const isRaceResult =
+                    ph.includes("1-2-3") ||
+                    ph.includes("2-4-1") ||
+                    /^R(1[0-2]|[1-9])$/i.test(aria);
+
+                const isMotorOrExhibit =
+                    aria.includes("モーター番号") ||
+                    aria.includes("展示タイム") ||
+                    ph.includes("6.72") ||
+                    ph.includes("例: 24");
+
+                if (isRaceResult || isMotorOrExhibit) {
+                    if (inp.getAttribute("inputmode") !== "decimal") {
+                        inp.setAttribute("inputmode", "decimal");
+                    }
+                }
+            });
+        }
+
+        applyNumericInputMode();
+
+        const observer = new MutationObserver(() => {
+            applyNumericInputMode();
+        });
+        observer.observe(doc.body, { childList: true, subtree: true });
+    })();
+    </script>
+    """,
+    height=0,
 )
 
 default_today = pd.Timestamp.today().strftime("%Y-%m-%d")
@@ -1288,13 +1330,28 @@ with st.expander(f"現在の過去データ（{selected_venue}：{len(past_df)}�
 
 st.divider()
 
-st.caption("対象レース選択（1R〜12R）")
+st.caption("対象レース選択（1R〜12R ／ ✅:ランク済 🏁:結果済）")
 race_btn_cols = st.columns(12)
 for r_num in range(1, 13):
     with race_btn_cols[r_num - 1]:
         is_current = st.session_state["target_race_no"] == r_num
+
+        r_rank_map = v_cache.get(r_num, {})
+        has_rank = any(
+            str(r_rank_map.get(b_no, "")).strip().upper() in RANK_SCORE_MAP
+            for b_no in range(1, 7)
+        )
+        raw_res = str(st.session_state.get(f"race_{COLUMNS[r_num - 1]}", "")).strip()
+        has_result = bool(normalize_sanrentan(raw_res))
+
+        badges = ""
+        if has_rank:
+            badges += "✅"
+        if has_result:
+            badges += "🏁"
+
         if st.button(
-            f"{r_num}R",
+            f"{r_num}R{badges}",
             key=f"pick_race_{r_num}",
             type="primary" if is_current else "secondary",
             width="stretch",
@@ -1397,7 +1454,6 @@ with st.expander(f"⚙️ モーター番号・展示タイム入力（{target_r
         horizontal=True,
         key=motor_order_key(selected_venue),
     )
-    motor_ascending = _is_motor_ascending(selected_venue)
 
     me_changed = False
     for boat_no in range(1, 7):
