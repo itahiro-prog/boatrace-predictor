@@ -23,6 +23,7 @@ PAST_DATA_DIR.mkdir(exist_ok=True)
 
 ALL_DRAFTS_REL_PATH = "venues/_drafts.json"
 ALL_DRAFTS_PATH = PAST_DATA_DIR / "_drafts.json"
+LAST_STATE_PATH = PAST_DATA_DIR / "_last_state.json"
 
 VENUES: List[str] = [
     "桐生", "戸田", "江戸川", "平和島", "多摩川", "浜名湖",
@@ -531,6 +532,119 @@ def predict_sanrentan(
         for i, item in enumerate(hole_sorted[:3])
     ]
     return favorites, dark_horses
+
+
+def judge_race_hit(
+    actual_raw: str,
+    favorites: List[Dict[str, object]],
+    dark_horses: List[Dict[str, object]],
+) -> Dict[str, object]:
+    actual_combo = normalize_sanrentan(actual_raw)
+    if not actual_combo:
+        return {
+            "status": "pending",
+            "actual": "",
+            "fav_exact": [],
+            "hole_exact": [],
+            "fav_trio": [],
+            "hole_trio": [],
+        }
+
+    actual_set = set(actual_combo.split("-"))
+
+    fav_exact = [
+        str(row["3連単"])
+        for row in favorites
+        if str(row.get("3連単", "")) == actual_combo
+    ]
+    hole_exact = [
+        str(row["3連単"])
+        for row in dark_horses
+        if str(row.get("3連単", "")) == actual_combo
+    ]
+
+    fav_trio = [
+        str(row["3連単"])
+        for row in favorites
+        if str(row.get("3連単", "")) != actual_combo
+        and set(str(row.get("3連単", "")).split("-")) == actual_set
+    ]
+    hole_trio = [
+        str(row["3連単"])
+        for row in dark_horses
+        if str(row.get("3連単", "")) != actual_combo
+        and set(str(row.get("3連単", "")).split("-")) == actual_set
+    ]
+
+    return {
+        "status": "judged",
+        "actual": actual_combo,
+        "fav_exact": fav_exact,
+        "hole_exact": hole_exact,
+        "fav_trio": fav_trio,
+        "hole_trio": hole_trio,
+    }
+
+
+def build_hit_summary_df(
+    stats_df: pd.DataFrame,
+    combo_cnt: Dict[str, int],
+    race_inputs: List[str],
+    parsed_race_ranks: List[List[str]],
+) -> pd.DataFrame:
+    summary_rows: List[Dict[str, str]] = []
+
+    for r_idx in range(len(COLUMNS)):
+        raw_val = race_inputs[r_idx] if r_idx < len(race_inputs) else ""
+        norm_actual = normalize_sanrentan(raw_val)
+        if not norm_actual:
+            continue
+
+        fav_r, hole_r = predict_sanrentan(
+            stats_df=stats_df,
+            combo_cnt=combo_cnt,
+            race_inputs=race_inputs,
+            parsed_race_ranks=parsed_race_ranks,
+            target_race_idx=r_idx,
+        )
+        hit = judge_race_hit(norm_actual, fav_r, hole_r)
+
+        fav_ex = hit["fav_exact"]  # type: ignore[assignment]
+        hole_ex = hit["hole_exact"]  # type: ignore[assignment]
+        fav_tr = hit["fav_trio"]  # type: ignore[assignment]
+        hole_tr = hit["hole_trio"]  # type: ignore[assignment]
+
+        if fav_ex or hole_ex:
+            tags = []
+            if fav_ex:
+                tags.append(f"本命({', '.join(fav_ex)})")
+            if hole_ex:
+                tags.append(f"大穴({', '.join(hole_ex)})")
+            verdict = "🎉 3連単的中：" + " / ".join(tags)
+        elif fav_tr or hole_tr:
+            trio_tags = []
+            if fav_tr:
+                trio_tags.append(f"本命({', '.join(fav_tr)})")
+            if hole_tr:
+                trio_tags.append(f"大穴({', '.join(hole_tr)})")
+            verdict = "✨ 同3艇あり：" + " / ".join(trio_tags)
+        else:
+            verdict = "❌ 不的中"
+
+        fav_top5_str = "、".join([str(x["3連単"]) for x in fav_r]) if fav_r else "-"
+        hole_top3_str = "、".join([str(x["3連単"]) for x in hole_r]) if hole_r else "-"
+
+        summary_rows.append({
+            "レース": f"{r_idx + 1}R",
+            "結果": norm_actual,
+            "判定": verdict,
+            "本命上位5": fav_top5_str,
+            "大穴上位3": hole_top3_str,
+        })
+
+    if not summary_rows:
+        return pd.DataFrame(columns=["レース", "結果", "判定", "本命上位5", "大穴上位3"])
+    return pd.DataFrame(summary_rows)
 # ==================== [2/3 END] ====================
 
 # ==================== [3/3 START] ====================
@@ -574,9 +688,110 @@ if "bulk_ranks_text" not in st.session_state:
     st.session_state["bulk_ranks_text"] = ""
 
 
+def load_session_meta_state(pull_github: bool = True) -> Tuple[str, str, int]:
+    default_v = "常滑"
+    default_d = pd.Timestamp.today().strftime("%Y-%m-%d")
+    default_r = 1
+
+    sources: List[dict] = []
+    if pull_github:
+        remote_text, _ = fetch_github_file_with_sha(ALL_DRAFTS_REL_PATH)
+        if remote_text:
+            try:
+                parsed_r = json.loads(remote_text)
+                if isinstance(parsed_r, dict):
+                    sources.append(parsed_r)
+            except Exception:
+                pass
+
+    if LAST_STATE_PATH.exists():
+        try:
+            parsed_l = json.loads(LAST_STATE_PATH.read_text(encoding="utf-8"))
+            if isinstance(parsed_l, dict):
+                sources.append(parsed_l)
+        except Exception:
+            pass
+
+    if ALL_DRAFTS_PATH.exists():
+        try:
+            parsed_d = json.loads(ALL_DRAFTS_PATH.read_text(encoding="utf-8"))
+            if isinstance(parsed_d, dict):
+                sources.append(parsed_d)
+        except Exception:
+            pass
+
+    for src in sources:
+        v_cand = str(src.get("last_venue") or "").strip()
+        d_cand = str(src.get("last_race_date") or "").strip()
+        r_raw = src.get("last_target_race_no", default_r)
+        try:
+            r_cand = max(1, min(12, int(r_raw)))
+        except Exception:
+            r_cand = default_r
+
+        if v_cand in VENUES:
+            return v_cand, (d_cand or default_d), r_cand
+
+    return default_v, default_d, default_r
+
+
+def sync_all_draft_and_meta_to_github(
+    venue: str,
+    race_date: str,
+    target_race_no: int,
+    push_github: bool = True,
+) -> Tuple[bool, str]:
+    safe_venue = venue if venue in VENUES else "常滑"
+    safe_date = str(race_date).strip() or pd.Timestamp.today().strftime("%Y-%m-%d")
+    safe_race = max(1, min(12, int(target_race_no)))
+
+    cur_ranks = cache_to_draft_bulk_text(safe_venue)
+    st.session_state["bulk_ranks_text"] = cur_ranks
+    cur_races = [st.session_state.get(f"race_{col}", "") for col in COLUMNS]
+
+    store = _load_all_drafts_store(pull_github=push_github)
+    store[safe_venue] = {
+        "date": safe_date,
+        "bulk_ranks": cur_ranks,
+        "races": {
+            COLUMNS[i]: (cur_races[i] if i < len(cur_races) else "")
+            for i in range(len(COLUMNS))
+        },
+    }
+
+    meta_obj = {
+        "last_venue": safe_venue,
+        "last_race_date": safe_date,
+        "last_target_race_no": safe_race,
+    }
+    LAST_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    LAST_STATE_PATH.write_text(
+        json.dumps(meta_obj, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    payload = {
+        "last_venue": safe_venue,
+        "last_race_date": safe_date,
+        "last_target_race_no": safe_race,
+        "venues": store,
+    }
+    json_str = json.dumps(payload, ensure_ascii=False, indent=2)
+    ALL_DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    ALL_DRAFTS_PATH.write_text(json_str, encoding="utf-8")
+
+    if push_github:
+        return put_github_file_safe(
+            rel_path=ALL_DRAFTS_REL_PATH,
+            text_content=json_str,
+            commit_msg=f"Auto-save draft ({safe_venue} {safe_race}R {safe_date})",
+        )
+    return True, "ローカルに保存しました。"
+
+
 def apply_venue_to_widgets(venue: str, fallback_date: str, pull_github: bool = True) -> None:
     draft = load_venue_draft(venue, fallback_date, pull_github=pull_github)
-    d_str = str(draft["date"])
+    d_str = str(draft["date"] or fallback_date)
     b_ranks = str(draft["bulk_ranks"])
     st.session_state["race_date"] = d_str
     st.session_state["bulk_ranks_text"] = b_ranks
@@ -592,11 +807,12 @@ def apply_venue_to_widgets(venue: str, fallback_date: str, pull_github: bool = T
 
 if "_draft_initialized" not in st.session_state:
     st.session_state["_draft_initialized"] = True
-    apply_venue_to_widgets(
-        st.session_state["selected_venue"],
-        st.session_state["race_date"],
-        pull_github=True,
-    )
+    init_v, init_d, init_r = load_session_meta_state(pull_github=True)
+    st.session_state["selected_venue"] = init_v
+    st.session_state["race_date"] = init_d
+    st.session_state["target_race_no"] = init_r
+    apply_venue_to_widgets(init_v, init_d, pull_github=True)
+    _sync_race_keys_from_cache(init_v, init_r)
 
 # ウィジェット生成前に保留プリセット・保留同期を安全に反映
 if "_pending_preset_rank" in st.session_state:
@@ -620,7 +836,10 @@ def _set_target_race(race_num: int) -> None:
     new_r = max(1, min(12, int(race_num)))
     st.session_state["target_race_no"] = new_r
     cur_v = st.session_state.get("selected_venue", "常滑")
+    cur_d = st.session_state.get("race_date", default_today)
     _sync_race_keys_from_cache(cur_v, new_r)
+    ok_m, msg_m = sync_all_draft_and_meta_to_github(cur_v, cur_d, new_r, push_github=True)
+    st.session_state["last_draft_sync_status"] = (ok_m, msg_m)
 
 
 def _collect_current_inputs() -> Tuple[str, str, List[str]]:
@@ -636,17 +855,18 @@ def switch_venue(next_venue: str) -> None:
     cur_venue = st.session_state.get("selected_venue", next_venue)
     if cur_venue == next_venue:
         return
-    cur_date, cur_ranks, cur_races = _collect_current_inputs()
-    ok_d, msg_d = save_venue_draft(
-        venue=cur_venue,
-        race_date=cur_date,
-        bulk_ranks=cur_ranks,
-        race_inputs=cur_races,
-        push_github=True,
-    )
+    cur_date = st.session_state.get("race_date", default_today)
+    cur_race = int(st.session_state.get("target_race_no", 1))
+    ok_d, msg_d = sync_all_draft_and_meta_to_github(cur_venue, cur_date, cur_race, push_github=True)
     st.session_state["last_draft_sync_status"] = (ok_d, f"[{cur_venue} 自動保存] {msg_d}")
     st.session_state["selected_venue"] = next_venue
     apply_venue_to_widgets(next_venue, cur_date, pull_github=True)
+    sync_all_draft_and_meta_to_github(
+        next_venue,
+        st.session_state.get("race_date", cur_date),
+        cur_race,
+        push_github=True,
+    )
     st.rerun()
 
 
@@ -710,8 +930,17 @@ v_cache = _ensure_venue_rank_cache(selected_venue)
 col_v1, col_v2 = st.columns([2, 3])
 with col_v1:
     st.info(f"現在の選択開催場：**{selected_venue}**（過去データ：{len(past_df)}件）")
-    race_date = st.text_input("対象日（YYYY-MM-DD）", value=st.session_state["race_date"])
-    st.session_state["race_date"] = race_date
+    prev_race_date = str(st.session_state.get("race_date", default_today))
+    race_date = st.text_input("対象日（YYYY-MM-DD）", value=prev_race_date)
+    if race_date != prev_race_date:
+        st.session_state["race_date"] = race_date
+        ok_d_chg, msg_d_chg = sync_all_draft_and_meta_to_github(
+            venue=selected_venue,
+            race_date=race_date,
+            target_race_no=int(st.session_state.get("target_race_no", 1)),
+            push_github=True,
+        )
+        st.session_state["last_draft_sync_status"] = (ok_d_chg, msg_d_chg)
 
     btn_d1, btn_d2 = st.columns(2)
     with btn_d1:
@@ -723,6 +952,12 @@ with col_v1:
                 bulk_ranks=cur_rk,
                 race_inputs=cur_rc,
                 push_github=True,
+            )
+            sync_all_draft_and_meta_to_github(
+                venue=selected_venue,
+                race_date=cur_d,
+                target_race_no=int(st.session_state.get("target_race_no", 1)),
+                push_github=False,
             )
             st.session_state["last_draft_sync_status"] = (ok_d, msg_d)
             st.rerun()
@@ -767,7 +1002,7 @@ with col_v2:
 with st.expander(f"現在の過去データ（{selected_venue}：{len(past_df)}件）を表示", expanded=False):
     st.dataframe(past_df, width="stretch")
 
-# --- 第2章：レース切替・ランク選択・レース結果・予想・固定グラフ ---
+# --- 第2章：レース切替・ランク選択・レース結果・予想・的中判定・固定グラフ ---
 st.header("第2章：レース切替・出場選手ランク選択・3連単予想")
 
 st.caption("対象レース選択（1R〜12R）")
@@ -914,6 +1149,50 @@ with col_p2:
         st.table(pd.DataFrame(dark_horses))
     else:
         st.info("データが蓄積されると大穴候補が表示されます。")
+
+# 単レース的中判定
+current_race_raw = race_inputs[target_race_idx] if 0 <= target_race_idx < len(race_inputs) else ""
+hit_info = judge_race_hit(current_race_raw, favorites, dark_horses)
+
+st.markdown(f"#### 🎯 的中判定（{target_race_no}R）")
+if hit_info["status"] == "pending":
+    st.caption(f"{target_race_no}R の着順結果（{COLUMNS[target_race_idx].upper()}）を入力すると的中判定が表示されます。")
+else:
+    actual_str = str(hit_info["actual"])
+    fav_ex = hit_info["fav_exact"]  # type: ignore[assignment]
+    hole_ex = hit_info["hole_exact"]  # type: ignore[assignment]
+    fav_tr = hit_info["fav_trio"]  # type: ignore[assignment]
+    hole_tr = hit_info["hole_trio"]  # type: ignore[assignment]
+
+    if fav_ex or hole_ex:
+        hits_msg = []
+        if fav_ex:
+            hits_msg.append(f"本命候補で3連単的中（{', '.join(fav_ex)}）")
+        if hole_ex:
+            hits_msg.append(f"大穴候補で3連単的中（{', '.join(hole_ex)}）")
+        st.success(f"🎉 **{target_race_no}R 結果：{actual_str}** → " + " / ".join(hits_msg))
+    elif fav_tr or hole_tr:
+        trio_msg = []
+        if fav_tr:
+            trio_msg.append(f"本命候補に同3艇あり（{', '.join(fav_tr)}）")
+        if hole_tr:
+            trio_msg.append(f"大穴候補に同3艇あり（{', '.join(hole_tr)}）")
+        st.info(f"✨ **{target_race_no}R 結果：{actual_str}** → 3連単は不的中ですが、" + " / ".join(trio_msg))
+    else:
+        st.warning(f"❌ **{target_race_no}R 結果：{actual_str}** → 今回の本命・大穴候補には該当なし（不的中）")
+
+# 1R〜12R 的中・不的中一覧表（結果入力済みのみ）
+st.markdown("#### 📋 1R〜12R 的中・不的中一覧（結果入力済み）")
+hit_summary_df = build_hit_summary_df(
+    stats_df=stats_df,
+    combo_cnt=combo_cnt,
+    race_inputs=race_inputs,
+    parsed_race_ranks=parsed_race_ranks,
+)
+if not hit_summary_df.empty:
+    st.dataframe(hit_summary_df, width="stretch", hide_index=True)
+else:
+    st.caption("r1〜r12 に着順結果を入力すると、入力済みレースの的中・不的中一覧が表示されます。")
 
 st.subheader("📊 艇番別 過去成績集計＆グラフ")
 st.dataframe(stats_df, width="stretch", hide_index=True)
