@@ -1,5 +1,6 @@
 # ==================== [1/3 START] ====================
 import base64
+import json
 import os
 from io import StringIO
 from pathlib import Path
@@ -17,6 +18,9 @@ st.set_page_config(
 
 PAST_DATA_DIR = Path("venues")
 PAST_DATA_DIR.mkdir(exist_ok=True)
+
+ALL_DRAFTS_REL_PATH = "venues/_drafts.json"
+ALL_DRAFTS_PATH = PAST_DATA_DIR / "_drafts.json"
 
 VENUES: List[str] = [
     "桐生", "戸田", "江戸川", "平和島", "多摩川", "浜名湖",
@@ -57,14 +61,10 @@ def get_github_config() -> Tuple[str, str, str]:
     return token, repo, branch
 
 
-def sync_csv_to_github(venue: str, df: pd.DataFrame) -> Tuple[bool, str]:
+def fetch_github_file_with_sha(rel_path: str) -> Tuple[Optional[str], Optional[str]]:
     token, repo, branch = get_github_config()
-    if not token:
-        return False, "GITHUB_TOKEN が未設定のためローカル保存のみ実行しました。"
-    if not repo or "/" not in repo:
-        return False, f"GITHUB_REPO が不正です: {repo}"
-
-    rel_path = f"venues/{venue}.csv"
+    if not token or not repo or "/" not in repo:
+        return None, None
     encoded_path = quote(rel_path, safe="/")
     api_url = f"https://api.github.com/repos/{repo}/contents/{encoded_path}"
     headers = {
@@ -72,41 +72,71 @@ def sync_csv_to_github(venue: str, df: pd.DataFrame) -> Tuple[bool, str]:
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
     }
-
-    sha: Optional[str] = None
     try:
-        get_resp = requests.get(
-            api_url,
-            headers=headers,
-            params={"ref": branch},
-            timeout=15,
-        )
-        if get_resp.status_code == 200:
-            sha = get_resp.json().get("sha")
-        elif get_resp.status_code != 404:
-            return False, f"GitHub 既存ファイル確認エラー ({get_resp.status_code}): {get_resp.text}"
-    except Exception as e:
-        return False, f"GitHub 通信エラー (GET): {e}"
+        resp = requests.get(api_url, headers=headers, params={"ref": branch}, timeout=15)
+        if resp.status_code == 200:
+            data = resp.json()
+            sha = data.get("sha")
+            b64_content = str(data.get("content", "")).replace("\n", "")
+            text = base64.b64decode(b64_content).decode("utf-8") if b64_content else ""
+            return text, sha
+    except Exception:
+        pass
+    return None, None
 
+
+def put_github_file_safe(
+    rel_path: str,
+    text_content: str,
+    commit_msg: str,
+) -> Tuple[bool, str]:
+    token, repo, branch = get_github_config()
+    if not token:
+        return False, "GITHUB_TOKEN が未設定のためローカルのみ保存しました。"
+    if not repo or "/" not in repo:
+        return False, f"GITHUB_REPO が不正です: {repo}"
+
+    encoded_path = quote(rel_path, safe="/")
+    api_url = f"https://api.github.com/repos/{repo}/contents/{encoded_path}"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    content_b64 = base64.b64encode(text_content.encode("utf-8")).decode("ascii")
+
+    for attempt in range(2):
+        _, latest_sha = fetch_github_file_with_sha(rel_path)
+        payload: Dict[str, object] = {
+            "message": commit_msg,
+            "content": content_b64,
+            "branch": branch,
+        }
+        if latest_sha:
+            payload["sha"] = latest_sha
+
+        try:
+            put_resp = requests.put(api_url, headers=headers, json=payload, timeout=20)
+            if put_resp.status_code in (200, 201):
+                return True, f"GitHub の {rel_path}（{branch}）へ最新状態で保存しました。"
+            if put_resp.status_code == 409 and attempt == 0:
+                continue
+            return False, f"GitHub 保存失敗 ({put_resp.status_code}): {put_resp.text}"
+        except Exception as e:
+            return False, f"GitHub 通信エラー (PUT): {e}"
+
+    return False, "GitHub 保存時に競合が発生しました。時間をおいて再度お試しください。"
+
+
+def sync_csv_to_github(venue: str, df: pd.DataFrame) -> Tuple[bool, str]:
+    rel_path = f"venues/{venue}.csv"
     csv_buf = StringIO()
     df.to_csv(csv_buf, index=False, encoding="utf-8-sig")
-    content_b64 = base64.b64encode(csv_buf.getvalue().encode("utf-8")).decode("ascii")
-
-    payload: Dict[str, object] = {
-        "message": f"Update {rel_path}",
-        "content": content_b64,
-        "branch": branch,
-    }
-    if sha:
-        payload["sha"] = sha
-
-    try:
-        put_resp = requests.put(api_url, headers=headers, json=payload, timeout=20)
-        if put_resp.status_code in (200, 201):
-            return True, f"GitHub の {rel_path}（{branch}）へ自動保存しました。"
-        return False, f"GitHub 保存失敗 ({put_resp.status_code}): {put_resp.text}"
-    except Exception as e:
-        return False, f"GitHub 通信エラー (PUT): {e}"
+    return put_github_file_safe(
+        rel_path=rel_path,
+        text_content=csv_buf.getvalue(),
+        commit_msg=f"Update {rel_path}",
+    )
 
 
 def empty_past_df() -> pd.DataFrame:
@@ -144,6 +174,94 @@ def save_past_df(venue: str, df: pd.DataFrame) -> Tuple[bool, str]:
 # ==================== [1/3 END] ====================
 
 # ==================== [2/3 START] ====================
+def _empty_single_draft(default_date: str) -> Dict[str, object]:
+    return {
+        "date": default_date,
+        "bulk_ranks": "",
+        "races": {col: "" for col in COLUMNS},
+    }
+
+
+def _normalize_single_draft(raw_obj: object, default_date: str) -> Dict[str, object]:
+    base = _empty_single_draft(default_date)
+    if not isinstance(raw_obj, dict):
+        return base
+    base["date"] = str(raw_obj.get("date") or default_date)
+    base["bulk_ranks"] = str(raw_obj.get("bulk_ranks") or "")
+    races_raw = raw_obj.get("races") if isinstance(raw_obj.get("races"), dict) else {}
+    races_map: Dict[str, str] = base["races"]  # type: ignore[assignment]
+    for col in COLUMNS:
+        races_map[col] = str(races_raw.get(col) or "")
+    return base
+
+
+def _load_all_drafts_store(pull_github: bool = True) -> Dict[str, Dict[str, object]]:
+    raw_text = ""
+    if pull_github:
+        remote_text, _ = fetch_github_file_with_sha(ALL_DRAFTS_REL_PATH)
+        if remote_text:
+            raw_text = remote_text
+            ALL_DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+            ALL_DRAFTS_PATH.write_text(raw_text, encoding="utf-8")
+
+    if not raw_text and ALL_DRAFTS_PATH.exists():
+        try:
+            raw_text = ALL_DRAFTS_PATH.read_text(encoding="utf-8")
+        except Exception:
+            raw_text = ""
+
+    store: Dict[str, Dict[str, object]] = {}
+    if raw_text:
+        try:
+            parsed = json.loads(raw_text)
+            venues_block = parsed.get("venues") if isinstance(parsed, dict) else parsed
+            if isinstance(venues_block, dict):
+                today_str = pd.Timestamp.today().strftime("%Y-%m-%d")
+                for v_name, v_draft in venues_block.items():
+                    store[str(v_name)] = _normalize_single_draft(v_draft, today_str)
+        except Exception:
+            pass
+    return store
+
+
+def load_venue_draft(venue: str, default_date: str, pull_github: bool = True) -> Dict[str, object]:
+    store = _load_all_drafts_store(pull_github=pull_github)
+    if venue in store:
+        return _normalize_single_draft(store[venue], default_date)
+    return _empty_single_draft(default_date)
+
+
+def save_venue_draft(
+    venue: str,
+    race_date: str,
+    bulk_ranks: str,
+    race_inputs: List[str],
+    push_github: bool = False,
+) -> Tuple[bool, str]:
+    # GitHub同期時は直前の最新リモートを取得してから該当開催場のみマージする
+    store = _load_all_drafts_store(pull_github=push_github)
+    store[venue] = {
+        "date": race_date,
+        "bulk_ranks": bulk_ranks,
+        "races": {
+            COLUMNS[i]: (race_inputs[i] if i < len(race_inputs) else "")
+            for i in range(len(COLUMNS))
+        },
+    }
+    json_str = json.dumps({"venues": store}, ensure_ascii=False, indent=2)
+
+    ALL_DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    ALL_DRAFTS_PATH.write_text(json_str, encoding="utf-8")
+
+    if push_github:
+        return put_github_file_safe(
+            rel_path=ALL_DRAFTS_REL_PATH,
+            text_content=json_str,
+            commit_msg=f"Update draft ({venue})",
+        )
+    return True, "ローカルの _drafts.json を更新しました。"
+
+
 def normalize_sanrentan(val: str) -> str:
     digits = [ch for ch in str(val).strip() if ch in "123456"]
     if len(digits) == 3 and len(set(digits)) == 3:
@@ -382,55 +500,102 @@ def build_all_races_summary(
             "入力結果": actual_norm or actual_raw or "-",
         })
     return pd.DataFrame(summary_rows)
-
-
-def sync_query_params(venue: str, race_inputs: List[str], race_date: str) -> None:
-    params: Dict[str, str] = {"venue": venue, "date": race_date}
-    for idx, col in enumerate(COLUMNS):
-        val = race_inputs[idx].strip()
-        if val:
-            params[col] = val
-    try:
-        st.query_params.clear()
-        for k, v in params.items():
-            st.query_params[k] = v
-    except Exception:
-        pass
 # ==================== [2/3 END] ====================
 
 # ==================== [3/3 START] ====================
-qp = st.query_params
-init_venue = str(qp.get("venue", "常滑"))
-if init_venue not in VENUES:
-    init_venue = "常滑"
-init_date = str(qp.get("date", pd.Timestamp.today().strftime("%Y-%m-%d")))
+default_today = pd.Timestamp.today().strftime("%Y-%m-%d")
 
 if "selected_venue" not in st.session_state:
-    st.session_state["selected_venue"] = init_venue
+    st.session_state["selected_venue"] = "常滑"
 if "race_date" not in st.session_state:
-    st.session_state["race_date"] = init_date
+    st.session_state["race_date"] = default_today
 if "target_race_no" not in st.session_state:
     st.session_state["target_race_no"] = 1
 if "bulk_ranks_text" not in st.session_state:
     st.session_state["bulk_ranks_text"] = ""
 
-for col in COLUMNS:
-    key = f"race_{col}"
-    if key not in st.session_state:
-        st.session_state[key] = str(qp.get(col, ""))
+
+def apply_venue_to_widgets(venue: str, fallback_date: str, pull_github: bool = True) -> None:
+    draft = load_venue_draft(venue, fallback_date, pull_github=pull_github)
+    d_str = str(draft["date"])
+    b_ranks = str(draft["bulk_ranks"])
+    st.session_state["race_date"] = d_str
+    st.session_state["bulk_ranks_text"] = b_ranks
+    st.session_state["bulk_ranks_textarea"] = b_ranks
+    races_map: Dict[str, str] = draft["races"]  # type: ignore[assignment]
+    for col in COLUMNS:
+        st.session_state[f"race_{col}"] = str(races_map.get(col, ""))
+
+
+if "_draft_initialized" not in st.session_state:
+    st.session_state["_draft_initialized"] = True
+    apply_venue_to_widgets(
+        st.session_state["selected_venue"],
+        st.session_state["race_date"],
+        pull_github=True,
+    )
 
 
 def _set_target_race(race_num: int) -> None:
     st.session_state["target_race_no"] = max(1, min(12, int(race_num)))
 
 
+def _collect_current_inputs() -> Tuple[str, str, List[str]]:
+    cur_date = st.session_state.get("race_date", default_today)
+    cur_ranks = st.session_state.get(
+        "bulk_ranks_textarea",
+        st.session_state.get("bulk_ranks_text", ""),
+    )
+    cur_races = [st.session_state.get(f"race_{col}", "") for col in COLUMNS]
+    return cur_date, cur_ranks, cur_races
+
+
+def switch_venue(next_venue: str) -> None:
+    cur_venue = st.session_state.get("selected_venue", next_venue)
+    if cur_venue == next_venue:
+        return
+    cur_date, cur_ranks, cur_races = _collect_current_inputs()
+    ok_d, msg_d = save_venue_draft(
+        venue=cur_venue,
+        race_date=cur_date,
+        bulk_ranks=cur_ranks,
+        race_inputs=cur_races,
+        push_github=True,
+    )
+    st.session_state["last_draft_sync_status"] = (ok_d, f"[{cur_venue} 自動保存] {msg_d}")
+    st.session_state["selected_venue"] = next_venue
+    apply_venue_to_widgets(next_venue, cur_date, pull_github=True)
+    st.rerun()
+
+
+def reload_draft_from_github() -> Tuple[bool, str]:
+    cur_venue = st.session_state.get("selected_venue", "常滑")
+    cur_date = st.session_state.get("race_date", default_today)
+    remote_text, _ = fetch_github_file_with_sha(ALL_DRAFTS_REL_PATH)
+    if not remote_text:
+        return False, "GitHub 上に _drafts.json が見つからないか、取得できませんでした。"
+
+    try:
+        parsed = json.loads(remote_text)
+        venues_block = parsed.get("venues") if isinstance(parsed, dict) else parsed
+        if not isinstance(venues_block, dict):
+            return False, "_drafts.json の形式が不正です。"
+    except Exception as e:
+        return False, f"_drafts.json の解析に失敗しました: {e}"
+
+    ALL_DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    ALL_DRAFTS_PATH.write_text(remote_text, encoding="utf-8")
+    apply_venue_to_widgets(cur_venue, cur_date, pull_github=False)
+    return True, f"GitHub から最新ドラフトを再読込しました（{cur_venue}）。"
+
+
 st.title("🚤 ボートレース 3連単予想＆過去データ管理")
 
-# --- 第1章：スクロール短縮の開催場選択と過去データCSV管理 ---
-st.header("第1章：開催場と過去データCSV")
+# --- 第1章：スクロール短縮の開催場選択・ドラフト同期・過去データCSV ---
+st.header("第1章：開催場・ドラフト同期・過去データCSV")
 selected_venue = st.session_state["selected_venue"]
 
-st.caption("よく使う開催場（ワンタップ切替）")
+st.caption("よく使う開催場（切替時に前の開催場ドラフトを GitHub 自動保存）")
 q_cols = st.columns(len(QUICK_VENUES))
 for idx, v_name in enumerate(QUICK_VENUES):
     with q_cols[idx]:
@@ -440,8 +605,7 @@ for idx, v_name in enumerate(QUICK_VENUES):
             type="primary" if v_name == selected_venue else "secondary",
             width="stretch",
         ):
-            st.session_state["selected_venue"] = v_name
-            st.rerun()
+            switch_venue(v_name)
 
 with st.expander(f"🏟️ 全24場から選ぶ（現在：{selected_venue}）", expanded=False):
     for row_start in range(0, len(VENUES), 6):
@@ -455,8 +619,7 @@ with st.expander(f"🏟️ 全24場から選ぶ（現在：{selected_venue}）",
                     type="primary" if is_active else "secondary",
                     width="stretch",
                 ):
-                    st.session_state["selected_venue"] = venue_name
-                    st.rerun()
+                    switch_venue(venue_name)
 
 selected_venue = st.session_state["selected_venue"]
 past_df = load_past_df(selected_venue)
@@ -466,6 +629,29 @@ with col_v1:
     st.info(f"現在の選択開催場：**{selected_venue}**（過去データ：{len(past_df)}件）")
     race_date = st.text_input("対象日（YYYY-MM-DD）", value=st.session_state["race_date"])
     st.session_state["race_date"] = race_date
+
+    btn_d1, btn_d2 = st.columns(2)
+    with btn_d1:
+        if st.button("☁️ ドラフト保存", key="save_draft_btn", width="stretch"):
+            cur_d, cur_rk, cur_rc = _collect_current_inputs()
+            ok_d, msg_d = save_venue_draft(
+                venue=selected_venue,
+                race_date=cur_d,
+                bulk_ranks=cur_rk,
+                race_inputs=cur_rc,
+                push_github=True,
+            )
+            st.session_state["last_draft_sync_status"] = (ok_d, msg_d)
+            st.rerun()
+    with btn_d2:
+        if st.button("🔄 最新ドラフト再読込", key="reload_draft_btn", width="stretch"):
+            ok_r, msg_r = reload_draft_from_github()
+            st.session_state["last_draft_sync_status"] = (ok_r, msg_r)
+            st.rerun()
+
+    if "last_draft_sync_status" in st.session_state:
+        ok_s, msg_s = st.session_state["last_draft_sync_status"]
+        (st.success if ok_s else st.warning)(msg_s)
 
 with col_v2:
     csv_bytes = past_df.to_csv(index=False, encoding="utf-8-sig").encode("utf-8-sig")
@@ -541,8 +727,6 @@ for i in range(6, 12):
     with cols_bot[i - 6]:
         val = st.text_input(COLUMNS[i].upper(), key=f"race_{COLUMNS[i]}", placeholder="例: 2-4-1")
         race_inputs.append(val)
-
-sync_query_params(selected_venue, race_inputs, race_date)
 
 stats_df, combo_cnt = compute_stats(past_df)
 
@@ -651,4 +835,3 @@ if "last_save_status" in st.session_state:
     else:
         st.error(f"{added_cnt}件をローカルに足し算しましたが、GitHub 同期で問題が起きました：{msg}")
 # ==================== [3/3 END] ====================
-
