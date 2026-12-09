@@ -767,7 +767,7 @@ with col_v2:
 with st.expander(f"現在の過去データ（{selected_venue}：{len(past_df)}件）を表示", expanded=False):
     st.dataframe(past_df, width="stretch")
 
-# --- 第2章：レース切替・ランク選択・レース結果・予想・固定サイズグラフ ---
+# --- 第2章：レース切替・ランク選択（上下2列統一）・レース結果・予想・固定サイズグラフ ---
 st.header("第2章：レース切替・出場選手ランク選択・3連単予想")
 
 st.caption("対象レース選択（1R〜12R）")
@@ -788,21 +788,23 @@ target_race_no = int(st.session_state["target_race_no"])
 target_race_idx = target_race_no - 1
 
 st.subheader(f"🏅 選手ランク選択（{target_race_no}R・1〜6号艇リスト）")
-rank_pick_cols = st.columns(3)
+upper_pair_cols = st.columns(2)
 
-current_race_ranks: List[str] = []
-for boat_idx in range(6):
-    boat_no = boat_idx + 1
-    s_key = rank_pick_key(selected_venue, target_race_no, boat_no)
-    if s_key not in st.session_state or st.session_state[s_key] not in RANK_CHOICES:
-        st.session_state[s_key] = ""
-    with rank_pick_cols[boat_idx % 3]:
-        picked = st.selectbox(
-            f"{boat_no}号艇",
-            options=RANK_CHOICES,
-            key=s_key,
-        )
-        current_race_ranks.append(picked)
+current_race_ranks_map: Dict[int, str] = {}
+for col_idx, boat_range in enumerate([range(1, 4), range(4, 7)]):
+    with upper_pair_cols[col_idx]:
+        for boat_no in boat_range:
+            s_key = rank_pick_key(selected_venue, target_race_no, boat_no)
+            if s_key not in st.session_state or st.session_state[s_key] not in RANK_CHOICES:
+                st.session_state[s_key] = ""
+            picked = st.selectbox(
+                f"{boat_no}号艇",
+                options=RANK_CHOICES,
+                key=s_key,
+            )
+            current_race_ranks_map[boat_no] = picked
+
+current_race_ranks: List[str] = [current_race_ranks_map[b] for b in range(1, 7)]
 
 parsed_race_ranks = collect_rank_matrix_from_session(
     venue=selected_venue,
@@ -827,23 +829,24 @@ with st.expander("📋 レース別ランクをリスト選択（省スペース
         key=f"light_edit_race_{selected_venue}",
     )
 
-    r_cols = st.columns(3)
-    for b_no in range(1, 7):
-        m_key = rank_pick_key(selected_venue, edit_r_no, b_no)
-        l_key = light_rank_pick_key(selected_venue, edit_r_no, b_no)
-        cur_val = str(st.session_state.get(m_key, "")).strip().upper()
-        if cur_val not in RANK_CHOICES:
-            cur_val = ""
-        st.session_state[l_key] = cur_val
-        with r_cols[(b_no - 1) % 3]:
-            picked = st.selectbox(
-                f"{b_no}号艇",
-                options=RANK_CHOICES,
-                key=l_key,
-            )
-            if picked != cur_val:
-                st.session_state["_pending_single_rank"] = (edit_r_no, b_no, picked)
-                st.rerun()
+    lower_pair_cols = st.columns(2)
+    for col_idx, boat_range in enumerate([range(1, 4), range(4, 7)]):
+        with lower_pair_cols[col_idx]:
+            for b_no in boat_range:
+                m_key = rank_pick_key(selected_venue, edit_r_no, b_no)
+                l_key = light_rank_pick_key(selected_venue, edit_r_no, b_no)
+                cur_val = str(st.session_state.get(m_key, "")).strip().upper()
+                if cur_val not in RANK_CHOICES:
+                    cur_val = ""
+                st.session_state[l_key] = cur_val
+                picked = st.selectbox(
+                    f"{b_no}号艇",
+                    options=RANK_CHOICES,
+                    key=l_key,
+                )
+                if picked != cur_val:
+                    st.session_state["_pending_single_rank"] = (edit_r_no, b_no, picked)
+                    st.rerun()
 
 st.subheader("📝 レース結果入力（r1〜r12）")
 race_inputs: List[str] = []
