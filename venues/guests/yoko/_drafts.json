@@ -1510,7 +1510,7 @@
     },
     "三国": {
       "date": "2026-12-10",
-      "bulk_ranks": "A2 B1 B1 B1 B1 B1\nA2 A2 B1 B1 B1 B2\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1",
+      "bulk_ranks": "A2 B1 B1 B1 B1 B1\nA2 A2 B1 B1 B1 B2\nA2 B2 A1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1",
       "races": {
         "r1": "",
         "r2": "",
@@ -1527,12 +1527,12 @@
       },
       "motors": {
         "1": {
-          "1": "",
-          "2": "",
-          "3": "",
-          "4": "",
-          "5": "",
-          "6": ""
+          "1": "14",
+          "2": "29",
+          "3": "37",
+          "4": "48",
+          "5": "49",
+          "6": "11"
         },
         "2": {
           "1": "",
