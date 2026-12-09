@@ -312,6 +312,10 @@ def rank_pick_key(venue: str, race_no: int, boat_no: int) -> str:
     return f"rank_pick_{venue}_{race_no}R_{boat_no}号艇"
 
 
+def light_rank_pick_key(venue: str, race_no: int, boat_no: int) -> str:
+    return f"light_rank_{venue}_{race_no}R_{boat_no}艇"
+
+
 def collect_rank_matrix_from_session(
     venue: str,
     fallback_bulk_ranks: str = "",
@@ -357,6 +361,7 @@ def apply_bulk_ranks_to_session(venue: str, bulk_ranks_text: str) -> List[List[s
                 if cand in RANK_SCORE_MAP:
                     val = cand
             st.session_state[rank_pick_key(venue, r_no, b_no)] = val
+            st.session_state[light_rank_pick_key(venue, r_no, b_no)] = val
             row.append(val)
         matrix.append(row)
     return matrix
@@ -605,13 +610,14 @@ if "_draft_initialized" not in st.session_state:
         pull_github=True,
     )
 
-# ウィジェット生成前に保留中のランク変更を安全に反映する（StreamlitWidgetAlreadyInstantiatedError 防止）
+# ウィジェット生成前に保留中のランク変更を安全に反映（両方のキーを同時に更新）
 if "_pending_rank_fill" in st.session_state:
     fill_val = str(st.session_state.pop("_pending_rank_fill"))
     cur_v_fill = st.session_state.get("selected_venue", "常滑")
     for r_no in range(1, 13):
         for b_no in range(1, 7):
             st.session_state[rank_pick_key(cur_v_fill, r_no, b_no)] = fill_val
+            st.session_state[light_rank_pick_key(cur_v_fill, r_no, b_no)] = fill_val
     st.session_state["bulk_ranks_text"] = rank_matrix_to_bulk_text(
         collect_rank_matrix_from_session(cur_v_fill)
     )
@@ -619,7 +625,9 @@ if "_pending_rank_fill" in st.session_state:
 if "_pending_single_rank" in st.session_state:
     p_r_no, p_b_no, p_val = st.session_state.pop("_pending_single_rank")
     cur_v_one = st.session_state.get("selected_venue", "常滑")
-    st.session_state[rank_pick_key(cur_v_one, int(p_r_no), int(p_b_no))] = str(p_val)
+    r_i, b_i, v_s = int(p_r_no), int(p_b_no), str(p_val)
+    st.session_state[rank_pick_key(cur_v_one, r_i, b_i)] = v_s
+    st.session_state[light_rank_pick_key(cur_v_one, r_i, b_i)] = v_s
     st.session_state["bulk_ranks_text"] = rank_matrix_to_bulk_text(
         collect_rank_matrix_from_session(cur_v_one)
     )
@@ -789,7 +797,7 @@ current_race_ranks: List[str] = []
 for boat_idx in range(6):
     boat_no = boat_idx + 1
     s_key = rank_pick_key(selected_venue, target_race_no, boat_no)
-    if s_key not in st.session_state:
+    if s_key not in st.session_state or st.session_state[s_key] not in RANK_CHOICES:
         st.session_state[s_key] = ""
     with rank_pick_cols[boat_idx % 3]:
         picked = st.selectbox(
@@ -825,15 +833,15 @@ with st.expander("📋 レース別ランクをリスト選択（省スペース
     r_cols = st.columns(3)
     for b_no in range(1, 7):
         m_key = rank_pick_key(selected_venue, edit_r_no, b_no)
-        l_key = f"light_rank_{selected_venue}_{edit_r_no}R_{b_no}艇"
+        l_key = light_rank_pick_key(selected_venue, edit_r_no, b_no)
         cur_val = str(st.session_state.get(m_key, "")).strip().upper()
         if cur_val not in RANK_CHOICES:
             cur_val = ""
+        st.session_state[l_key] = cur_val
         with r_cols[(b_no - 1) % 3]:
             picked = st.selectbox(
                 f"{b_no}号艇",
                 options=RANK_CHOICES,
-                index=RANK_CHOICES.index(cur_val),
                 key=l_key,
             )
             if picked != cur_val:
