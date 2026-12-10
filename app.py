@@ -329,31 +329,51 @@ def _fetch_official_html(page_type: str, venue: str, race_date: str, race_no: in
     return None
 
 
+def _extract_6_boat_tbodies(html_text: str) -> List[object]:
+    soup = BeautifulSoup(html_text, "html.parser")
+    candidates = []
+    for tb in soup.select("div.table1 table tbody"):
+        cls_join = " ".join(tb.get("class", []))
+        if "is-boatColor" in cls_join or "is-fs" in cls_join or len(tb.find_all("td")) >= 4:
+            candidates.append(tb)
+    if len(candidates) >= 6:
+        return candidates[:6]
+    return soup.find_all("tbody")[:6]
+
+
 def parse_racelist_ranks_and_motors(html_text: str) -> Tuple[Dict[int, str], Dict[int, str]]:
     ranks: Dict[int, str] = {b: "" for b in range(1, 7)}
     motors: Dict[int, str] = {b: "" for b in range(1, 7)}
     if not html_text:
         return ranks, motors
 
-    soup = BeautifulSoup(html_text, "html.parser")
-    tbodies = soup.select("div.table1 table tbody")
-    if len(tbodies) < 6:
-        tbodies = soup.find_all("tbody")
-
+    tbodies = _extract_6_boat_tbodies(html_text)
     for idx in range(min(6, len(tbodies))):
         boat_no = idx + 1
-        text_block = tbodies[idx].get_text(" ", strip=True)
+        tb = tbodies[idx]
+        text_block = tb.get_text(" ", strip=True)
 
         m_rank = re.search(r"\b(A1|A2|B1|B2)\b", text_block)
         if m_rank:
             ranks[boat_no] = m_rank.group(1).upper()
 
-        nums = re.findall(r"\b([1-9][0-9]{0,2})\b", text_block)
-        for cand in nums:
-            val = int(cand)
-            if 1 <= val <= 199:
-                motors[boat_no] = str(val)
-                break
+        after_rank = re.split(r"\b(?:A1|A2|B1|B2)\b", text_block, maxsplit=1)
+        tail = after_rank[1] if len(after_rank) > 1 else text_block
+
+        m_wt_motor = re.search(
+            r"\b\d{2}\.\d\s*(?:kg)?\s+([1-9][0-9]{0,2})\b",
+            tail,
+            flags=re.IGNORECASE,
+        )
+        if m_wt_motor:
+            motors[boat_no] = m_wt_motor.group(1)
+        else:
+            m_rate_motor = re.search(
+                r"\b([1-9][0-9]{0,2})\s+\d{1,3}\.\d{1,2}\s*%?",
+                tail,
+            )
+            if m_rate_motor:
+                motors[boat_no] = m_rate_motor.group(1)
 
     return ranks, motors
 
@@ -363,17 +383,14 @@ def parse_beforeinfo_exhibits(html_text: str) -> Dict[int, str]:
     if not html_text:
         return exhibits
 
-    soup = BeautifulSoup(html_text, "html.parser")
-    tbodies = soup.select("div.table1 table tbody")
-    if len(tbodies) < 6:
-        tbodies = soup.find_all("tbody")
-
+    tbodies = _extract_6_boat_tbodies(html_text)
     for idx in range(min(6, len(tbodies))):
         boat_no = idx + 1
-        text_block = tbodies[idx].get_text(" ", strip=True)
-        m_ex = re.search(r"\b(6\.[0-9]{2}|7\.[0-9]{2})\b", text_block)
-        if m_ex:
-            exhibits[boat_no] = m_ex.group(1)
+        tb = tbodies[idx]
+        text_block = tb.get_text(" ", strip=True)
+        matches = re.findall(r"\b([67]\.[0-9]{2})\b", text_block)
+        if matches:
+            exhibits[boat_no] = matches[-1]
 
     return exhibits
 
@@ -1684,12 +1701,17 @@ if st.session_state.pop("_pending_upper_sync", False):
     cur_r_u = int(st.session_state.get("target_race_no", 1))
     _sync_race_keys_from_cache(cur_v_u, cur_r_u)
 
+if "_pending_page_switch" in st.session_state:
+    pending_p = st.session_state.pop("_pending_page_switch")
+    if pending_p in PAGE_OPTIONS:
+        st.session_state["active_page"] = pending_p
+
 
 def _set_target_race(race_num: int, next_page: Optional[str] = None) -> None:
     new_r = max(1, min(12, int(race_num)))
     st.session_state["target_race_no"] = new_r
     if next_page in PAGE_OPTIONS:
-        st.session_state["active_page"] = next_page
+        st.session_state["_pending_page_switch"] = next_page
     cur_v = st.session_state.get("selected_venue", "常滑")
     cur_d = st.session_state.get("race_date", default_today)
     _sync_race_keys_from_cache(cur_v, new_r)
@@ -1774,7 +1796,7 @@ def render_bottom_page_switcher(suffix: str) -> None:
                 use_container_width=True,
             ):
                 if p_name != cur_page:
-                    st.session_state["active_page"] = p_name
+                    st.session_state["_pending_page_switch"] = p_name
                     st.rerun()
 
 
@@ -2078,7 +2100,7 @@ if page_mode == "🎯 予想・入力":
             push_github=is_auto_github_push_enabled(),
             guest_id=active_gid,
         )
-        st.session_state["active_page"] = "🏁 結果・判定"
+        st.session_state["_pending_page_switch"] = "🏁 結果・判定"
         st.rerun()
 
     render_bottom_page_switcher("predict")
@@ -2264,7 +2286,7 @@ elif page_mode == "🏁 結果・判定":
             key="back_to_predict_btn",
             use_container_width=True,
         ):
-            st.session_state["active_page"] = "🎯 予想・入力"
+            st.session_state["_pending_page_switch"] = "🎯 予想・入力"
             st.rerun()
 
     with nav_cols[1]:
