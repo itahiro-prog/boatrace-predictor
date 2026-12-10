@@ -331,13 +331,39 @@ def _fetch_official_html(page_type: str, venue: str, race_date: str, race_no: in
 
 def _extract_6_boat_tbodies(html_text: str) -> List[object]:
     soup = BeautifulSoup(html_text, "html.parser")
-    candidates = []
+    boat_tbodies: Dict[int, object] = {}
+
     for tb in soup.select("div.table1 table tbody"):
-        cls_join = " ".join(tb.get("class", []))
-        if "is-boatColor" in cls_join or "is-fs" in cls_join or len(tb.find_all("td")) >= 4:
-            candidates.append(tb)
-    if len(candidates) >= 6:
-        return candidates[:6]
+        tds = tb.find_all("td")
+        if not tds:
+            continue
+        first_cell_txt = tds[0].get_text(" ", strip=True)
+        m_b = re.match(r"^([1-6])$", first_cell_txt)
+        if m_b:
+            b_no = int(m_b.group(1))
+            if b_no not in boat_tbodies:
+                boat_tbodies[b_no] = tb
+            continue
+
+        for td in tds[:3]:
+            cls_str = " ".join(td.get("class", []))
+            txt = td.get_text(" ", strip=True)
+            if ("is-boatColor" in cls_str or "is-fs" in cls_str) and re.fullmatch(r"[1-6]", txt):
+                b_no = int(txt)
+                if b_no not in boat_tbodies:
+                    boat_tbodies[b_no] = tb
+                break
+
+    if len(boat_tbodies) == 6:
+        return [boat_tbodies[b] for b in range(1, 7)]
+
+    fallback = [
+        tb for tb in soup.select("div.table1 table tbody")
+        if len(tb.find_all("td")) >= 6
+    ]
+    if len(fallback) >= 6:
+        return fallback[:6]
+
     return soup.find_all("tbody")[:6]
 
 
@@ -360,20 +386,14 @@ def parse_racelist_ranks_and_motors(html_text: str) -> Tuple[Dict[int, str], Dic
         after_rank = re.split(r"\b(?:A1|A2|B1|B2)\b", text_block, maxsplit=1)
         tail = after_rank[1] if len(after_rank) > 1 else text_block
 
-        m_wt_motor = re.search(
-            r"\b\d{2}\.\d\s*(?:kg)?\s+([1-9][0-9]{0,2})\b",
-            tail,
-            flags=re.IGNORECASE,
-        )
-        if m_wt_motor:
-            motors[boat_no] = m_wt_motor.group(1)
-        else:
-            m_rate_motor = re.search(
-                r"\b([1-9][0-9]{0,2})\s+\d{1,3}\.\d{1,2}\s*%?",
-                tail,
-            )
-            if m_rate_motor:
-                motors[boat_no] = m_rate_motor.group(1)
+        m_wt = re.search(r"\b\d{2}\.\d\s*(?:kg)?\s+([1-9][0-9]{0,2})\b", tail, flags=re.IGNORECASE)
+        if m_wt:
+            motors[boat_no] = m_wt.group(1)
+            continue
+
+        m_pair = re.findall(r"\b([1-9][0-9]{0,2})\s+\d{1,3}\.\d{1,2}\s*%", tail)
+        if m_pair:
+            motors[boat_no] = m_pair[0]
 
     return ranks, motors
 
@@ -387,10 +407,23 @@ def parse_beforeinfo_exhibits(html_text: str) -> Dict[int, str]:
     for idx in range(min(6, len(tbodies))):
         boat_no = idx + 1
         tb = tbodies[idx]
-        text_block = tb.get_text(" ", strip=True)
-        matches = re.findall(r"\b([67]\.[0-9]{2})\b", text_block)
-        if matches:
-            exhibits[boat_no] = matches[-1]
+
+        tds = tb.find_all("td")
+        found_ex = ""
+        for td in reversed(tds):
+            c_txt = td.get_text(" ", strip=True)
+            m_ex = re.search(r"\b([67]\.[0-9]{2})\b", c_txt)
+            if m_ex:
+                found_ex = m_ex.group(1)
+                break
+
+        if not found_ex:
+            text_block = tb.get_text(" ", strip=True)
+            matches = re.findall(r"\b([67]\.[0-9]{2})\b", text_block)
+            if matches:
+                found_ex = matches[-1]
+
+        exhibits[boat_no] = found_ex
 
     return exhibits
 
