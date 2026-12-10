@@ -1245,6 +1245,7 @@ def build_hit_summary_df(
     return pd.DataFrame(summary_rows)
 # ==================== [2/3 END] ====================
 
+
 # ==================== [3/3 START] ====================
 st.markdown(
     """
@@ -1917,6 +1918,28 @@ if page_mode == "🎯 予想・入力":
 
     target_race_no = int(st.session_state["target_race_no"])
     target_race_idx = target_race_no - 1
+
+    prev_pred_date = str(st.session_state.get("race_date", default_today))
+    pred_date_val = st.text_input(
+        "📅 対象日（YYYY-MM-DD）",
+        value=prev_pred_date,
+        key=f"predict_race_date_input_{selected_venue}",
+        placeholder="例: 2026-12-10",
+    ).strip()
+    if pred_date_val and pred_date_val != prev_pred_date:
+        st.session_state["race_date"] = pred_date_val
+        race_date = pred_date_val
+        ok_dt, msg_dt = sync_all_draft_and_meta_to_github(
+            venue=selected_venue,
+            race_date=race_date,
+            target_race_no=target_race_no,
+            push_github=is_auto_github_push_enabled(),
+            guest_id=active_gid,
+        )
+        st.session_state["last_draft_sync_status"] = (ok_dt, msg_dt)
+        st.rerun()
+    elif pred_date_val:
+        race_date = pred_date_val
 
     if st.button(
         f"🌐 公式サイトから {selected_venue} {target_race_no}R（{race_date}）を取得して反映",
