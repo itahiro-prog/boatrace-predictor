@@ -33,8 +33,6 @@ VENUES: List[str] = [
     "下関", "若松", "芦屋", "福岡", "唐津", "大村",
 ]
 
-QUICK_VENUES: List[str] = ["常滑", "多摩川", "蒲郡", "住之江", "浜名湖", "尼崎"]
-
 PAGE_OPTIONS: List[str] = ["🎯 予想・入力", "📊 成績・グラフ", "☁️ データ・保存"]
 
 COLUMNS: List[str] = [
@@ -1420,19 +1418,8 @@ elif is_guest_mode():
 
 selected_venue = st.session_state["selected_venue"]
 
-st.caption("🏟️ よく使う開催場（ワンタップ切替）")
-q_cols = st.columns(len(QUICK_VENUES))
-for idx, v_name in enumerate(QUICK_VENUES):
-    with q_cols[idx]:
-        if st.button(
-            v_name,
-            key=f"quick_venue_{v_name}",
-            type="primary" if v_name == selected_venue else "secondary",
-            use_container_width=True,
-        ):
-            switch_venue(v_name)
-
-st.caption(f"全24場一覧（現在：{selected_venue}）")
+# 全24場を折りたたまずに常時ボタン一覧表示（6列×4段）
+st.caption(f"🏟️ 開催場選択（現在：{selected_venue}）")
 for row_start in range(0, len(VENUES), 6):
     btn_cols = st.columns(6)
     for idx, venue_name in enumerate(VENUES[row_start : row_start + 6]):
@@ -1465,61 +1452,64 @@ st.divider()
 
 if page_mode == "🎯 予想・入力":
     st.caption("対象レース選択（1R〜12R ／ ✅:ランク済 🏁:結果済）")
-    race_btn_cols = st.columns(12)
-    for r_num in range(1, 13):
-        with race_btn_cols[r_num - 1]:
-            is_current = st.session_state["target_race_no"] == r_num
+    # スマホ向け2段6列（1R〜6R / 7R〜12R）
+    for r_row_start in (1, 7):
+        race_btn_cols = st.columns(6)
+        for offset in range(6):
+            r_num = r_row_start + offset
+            with race_btn_cols[offset]:
+                is_current = st.session_state["target_race_no"] == r_num
 
-            r_rank_map = v_cache.get(r_num, {})
-            has_rank = any(
-                str(r_rank_map.get(b_no, "")).strip().upper() in RANK_SCORE_MAP
-                for b_no in range(1, 7)
-            )
-            raw_res = str(race_inputs[r_num - 1] if r_num - 1 < len(race_inputs) else "").strip()
-            has_result = bool(normalize_sanrentan(raw_res))
+                r_rank_map = v_cache.get(r_num, {})
+                has_rank = any(
+                    str(r_rank_map.get(b_no, "")).strip().upper() in RANK_SCORE_MAP
+                    for b_no in range(1, 7)
+                )
+                raw_res = str(race_inputs[r_num - 1] if r_num - 1 < len(race_inputs) else "").strip()
+                has_result = bool(normalize_sanrentan(raw_res))
 
-            badges = ""
-            if has_rank:
-                badges += "✅"
-            if has_result:
-                badges += "🏁"
+                badges = ""
+                if has_rank:
+                    badges += "✅"
+                if has_result:
+                    badges += "🏁"
 
-            if st.button(
-                f"{r_num}R{badges}",
-                key=f"pick_race_{r_num}",
-                type="primary" if is_current else "secondary",
-                use_container_width=True,
-            ):
-                _set_target_race(r_num)
-                st.rerun()
+                if st.button(
+                    f"{r_num}R{badges}",
+                    key=f"pick_race_{r_num}",
+                    type="primary" if is_current else "secondary",
+                    use_container_width=True,
+                ):
+                    _set_target_race(r_num)
+                    st.rerun()
 
     target_race_no = int(st.session_state["target_race_no"])
     target_race_idx = target_race_no - 1
 
-    st.subheader(f"🏅 選手ランク選択（{target_race_no}R・1〜6号艇リスト）")
-    upper_pair_cols = st.columns(2)
+    st.subheader(f"🏅 選手ランク選択（{target_race_no}R・1〜6号艇）")
+    # スマホ向け2段3列（上段：1〜3号艇、下段：4〜6号艇）
     upper_changed = False
+    for boat_row in ((1, 2, 3), (4, 5, 6)):
+        r_cols = st.columns(3)
+        for col_idx, boat_no in enumerate(boat_row):
+            s_key = rank_pick_key(selected_venue, target_race_no, boat_no)
+            l_key = light_rank_pick_key(selected_venue, target_race_no, boat_no)
+            cached_val = str(v_cache[target_race_no].get(boat_no, "")).strip().upper()
+            if cached_val not in RANK_CHOICES:
+                cached_val = ""
+            if s_key not in st.session_state:
+                st.session_state[s_key] = cached_val
 
-    for col_idx, boat_range in enumerate([range(1, 4), range(4, 7)]):
-        with upper_pair_cols[col_idx]:
-            for boat_no in boat_range:
-                s_key = rank_pick_key(selected_venue, target_race_no, boat_no)
-                l_key = light_rank_pick_key(selected_venue, target_race_no, boat_no)
-                cached_val = str(v_cache[target_race_no].get(boat_no, "")).strip().upper()
-                if cached_val not in RANK_CHOICES:
-                    cached_val = ""
-                if s_key not in st.session_state:
-                    st.session_state[s_key] = cached_val
-
+            with r_cols[col_idx]:
                 picked = st.selectbox(
                     f"{boat_no}号艇",
                     options=RANK_CHOICES,
                     key=s_key,
                 )
-                if picked != cached_val:
-                    v_cache[target_race_no][boat_no] = picked
-                    st.session_state[l_key] = picked
-                    upper_changed = True
+            if picked != cached_val:
+                v_cache[target_race_no][boat_no] = picked
+                st.session_state[l_key] = picked
+                upper_changed = True
 
     if upper_changed:
         st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
@@ -1553,29 +1543,29 @@ if page_mode == "🎯 予想・入力":
                     c_init if c_init in RANK_CHOICES else ""
                 )
 
-        lower_pair_cols = st.columns(2)
+        # スマホ向け2段3列（上段：1〜3号艇、下段：4〜6号艇）
         lower_changed = False
+        for boat_row in ((1, 2, 3), (4, 5, 6)):
+            l_cols = st.columns(3)
+            for col_idx, b_no in enumerate(boat_row):
+                l_key = light_rank_pick_key(selected_venue, edit_r_no, b_no)
+                cached_val = str(v_cache[edit_r_no].get(b_no, "")).strip().upper()
+                if cached_val not in RANK_CHOICES:
+                    cached_val = ""
+                if l_key not in st.session_state:
+                    st.session_state[l_key] = cached_val
 
-        for col_idx, boat_range in enumerate([range(1, 4), range(4, 7)]):
-            with lower_pair_cols[col_idx]:
-                for b_no in boat_range:
-                    l_key = light_rank_pick_key(selected_venue, edit_r_no, b_no)
-                    cached_val = str(v_cache[edit_r_no].get(b_no, "")).strip().upper()
-                    if cached_val not in RANK_CHOICES:
-                        cached_val = ""
-                    if l_key not in st.session_state:
-                        st.session_state[l_key] = cached_val
-
+                with l_cols[col_idx]:
                     picked = st.selectbox(
                         f"{b_no}号艇",
                         options=RANK_CHOICES,
                         key=l_key,
                     )
-                    if picked != cached_val:
-                        v_cache[edit_r_no][b_no] = picked
-                        if edit_r_no == target_race_no:
-                            st.session_state["_pending_upper_sync"] = True
-                        lower_changed = True
+                if picked != cached_val:
+                    v_cache[edit_r_no][b_no] = picked
+                    if edit_r_no == target_race_no:
+                        st.session_state["_pending_upper_sync"] = True
+                    lower_changed = True
 
         if lower_changed:
             st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
@@ -1591,43 +1581,45 @@ if page_mode == "🎯 予想・入力":
 
         me_changed = False
 
-        # ① 1〜6号艇のモーター番号をまとめて入力
+        # ① モーター番号（1〜6号艇）をスマホ向け2段3列で入力
         st.markdown("##### モーター番号（1〜6号艇）")
-        m_cols = st.columns(6)
-        for boat_no in range(1, 7):
-            mn_key = motor_num_key(selected_venue, target_race_no, boat_no)
-            cur_m_cached = str(m_cache[target_race_no].get(boat_no, "")).strip()
-            if mn_key not in st.session_state:
-                st.session_state[mn_key] = cur_m_cached
+        for boat_row in ((1, 2, 3), (4, 5, 6)):
+            m_cols = st.columns(3)
+            for col_idx, boat_no in enumerate(boat_row):
+                mn_key = motor_num_key(selected_venue, target_race_no, boat_no)
+                cur_m_cached = str(m_cache[target_race_no].get(boat_no, "")).strip()
+                if mn_key not in st.session_state:
+                    st.session_state[mn_key] = cur_m_cached
 
-            with m_cols[boat_no - 1]:
-                no_val = st.text_input(
-                    f"{boat_no}号艇",
-                    key=mn_key,
-                    placeholder="例: 24",
-                ).strip()
-            if no_val != cur_m_cached:
-                m_cache[target_race_no][boat_no] = no_val
-                me_changed = True
+                with m_cols[col_idx]:
+                    no_val = st.text_input(
+                        f"{boat_no}号艇 モーター",
+                        key=mn_key,
+                        placeholder="例: 24",
+                    ).strip()
+                if no_val != cur_m_cached:
+                    m_cache[target_race_no][boat_no] = no_val
+                    me_changed = True
 
-        # ② 1〜6号艇の展示タイムをまとめて入力
+        # ② 展示タイム（1〜6号艇）をスマホ向け2段3列で入力
         st.markdown("##### 展示タイム（1〜6号艇・秒）")
-        e_cols = st.columns(6)
-        for boat_no in range(1, 7):
-            ex_key = exhibit_pick_key(selected_venue, target_race_no, boat_no)
-            cur_e_cached = str(e_cache[target_race_no].get(boat_no, "")).strip()
-            if ex_key not in st.session_state:
-                st.session_state[ex_key] = cur_e_cached
+        for boat_row in ((1, 2, 3), (4, 5, 6)):
+            e_cols = st.columns(3)
+            for col_idx, boat_no in enumerate(boat_row):
+                ex_key = exhibit_pick_key(selected_venue, target_race_no, boat_no)
+                cur_e_cached = str(e_cache[target_race_no].get(boat_no, "")).strip()
+                if ex_key not in st.session_state:
+                    st.session_state[ex_key] = cur_e_cached
 
-            with e_cols[boat_no - 1]:
-                ex_val = st.text_input(
-                    f"{boat_no}号艇",
-                    key=ex_key,
-                    placeholder="例: 6.72",
-                ).strip()
-            if ex_val != cur_e_cached:
-                e_cache[target_race_no][boat_no] = ex_val
-                me_changed = True
+                with e_cols[col_idx]:
+                    ex_val = st.text_input(
+                        f"{boat_no}号艇 展示",
+                        key=ex_key,
+                        placeholder="例: 6.72",
+                    ).strip()
+                if ex_val != cur_e_cached:
+                    e_cache[target_race_no][boat_no] = ex_val
+                    me_changed = True
 
         if me_changed:
             st.rerun()
@@ -1640,19 +1632,16 @@ if page_mode == "🎯 予想・入力":
 
     st.subheader("📝 レース結果入力（r1〜r12）")
     res_cache = _ensure_race_results_cache(selected_venue)
-    cols_top = st.columns(6)
-    for i in range(6):
-        with cols_top[i]:
-            val = st.text_input(COLUMNS[i].upper(), key=f"race_{COLUMNS[i]}", placeholder="例: 1-2-3")
-            res_cache[COLUMNS[i]] = val
-            race_inputs[i] = val
-
-    cols_bot = st.columns(6)
-    for i in range(6, 12):
-        with cols_bot[i - 6]:
-            val = st.text_input(COLUMNS[i].upper(), key=f"race_{COLUMNS[i]}", placeholder="例: 2-4-1")
-            res_cache[COLUMNS[i]] = val
-            race_inputs[i] = val
+    # スマホ向け3列×4段（1〜3R / 4〜6R / 7〜9R / 10〜12R）
+    for r_start in (0, 3, 6, 9):
+        r_cols = st.columns(3)
+        for offset in range(3):
+            idx = r_start + offset
+            with r_cols[offset]:
+                ph = "例: 1-2-3" if idx < 6 else "例: 2-4-1"
+                val = st.text_input(COLUMNS[idx].upper(), key=f"race_{COLUMNS[idx]}", placeholder=ph)
+                res_cache[COLUMNS[idx]] = val
+                race_inputs[idx] = val
 
     stats_df, combo_cnt = compute_stats(past_df)
 
@@ -1942,4 +1931,3 @@ else:
 
     render_bottom_page_switcher("data")
 # ==================== [3/3 END] ====================
-
