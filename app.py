@@ -1,4 +1,4 @@
-# ==================== [1/3 START] ====================
+# ==================== [1/4 START] ====================
 import base64
 import json
 import os
@@ -304,8 +304,10 @@ def auto_save_race_result_to_past(
         f"{race_label}（{norm}）をローカル即時保存し、GitHubへプッシュしました（{msg_gh}）。",
         True,
     )
+# ==================== [1/4 END] ====================
 
 
+# ==================== [2/4 START] ====================
 def _fetch_official_html(page_type: str, venue: str, race_date: str, race_no: int) -> Optional[str]:
     jcd = VENUE_JCD_MAP.get(venue)
     if not jcd:
@@ -576,10 +578,8 @@ def fetch_and_apply_official_result_only(
 
     detail = msg_auto or f"{safe_r}R（{sanrentan_val}）を反映しました。"
     return ok_auto, f"公式結果（{sanrentan_val}）を取得して反映しました。{detail}"
-# ==================== [1/3 END] ====================
 
 
-# ==================== [2/3 START] ====================
 def _empty_12x6_map() -> Dict[str, Dict[str, str]]:
     return {
         str(r_no): {str(b_no): "" for b_no in range(1, 7)}
@@ -815,8 +815,10 @@ def apply_draft_bulk_text_to_cache(venue: str, bulk_ranks_text: str) -> None:
         for b_no in range(1, 7):
             cand = tokens[b_no - 1].strip().upper() if (b_no - 1) < len(tokens) else ""
             v_cache[r_no][b_no] = cand if cand in RANK_SCORE_MAP else ""
+# ==================== [2/4 END] ====================
 
 
+# ==================== [3/4 START] ====================
 def get_race_rank_map(
     parsed_race_ranks: List[List[str]],
     race_idx: int = 0,
@@ -1243,10 +1245,8 @@ def build_hit_summary_df(
     if not summary_rows:
         return pd.DataFrame(columns=["レース", "結果", "判定"])
     return pd.DataFrame(summary_rows)
-# ==================== [2/3 END] ====================
 
 
-# ==================== [3/3 START] ====================
 st.markdown(
     """
     <style>
@@ -1271,7 +1271,6 @@ st.markdown(
         gap: 6px !important;
     }
 
-    /* スマホ画面（640px未満）でも st.columns を縦1列に崩さず横並び維持 */
     @media (max-width: 640px) {
         div[data-testid="stHorizontalBlock"] {
             flex-direction: row !important;
@@ -1286,7 +1285,6 @@ st.markdown(
             min-width: 0 !important;
         }
 
-        /* 4列ブロック（ページ下部の4ページ切替）はスマホで 2列×2段 に折り返し */
         div[data-testid="stHorizontalBlock"]:has(> div:nth-child(4):last-child) {
             flex-wrap: wrap !important;
             gap: 6px !important;
@@ -1742,8 +1740,10 @@ if "_pending_page_switch" in st.session_state:
     pending_p = st.session_state.pop("_pending_page_switch")
     if pending_p in PAGE_OPTIONS:
         st.session_state["active_page"] = pending_p
+# ==================== [3/4 END] ====================
 
 
+# ==================== [4/4 START] ====================
 def _set_target_race(race_num: int, next_page: Optional[str] = None) -> None:
     new_r = max(1, min(12, int(race_num)))
     st.session_state["target_race_no"] = new_r
@@ -1919,16 +1919,25 @@ if page_mode == "🎯 予想・入力":
     target_race_no = int(st.session_state["target_race_no"])
     target_race_idx = target_race_no - 1
 
-    prev_pred_date = str(st.session_state.get("race_date", default_today))
-    pred_date_val = st.text_input(
-        "📅 対象日（YYYY-MM-DD）",
-        value=prev_pred_date,
-        key=f"predict_race_date_input_{selected_venue}",
-        placeholder="例: 2026-12-10",
-    ).strip()
-    if pred_date_val and pred_date_val != prev_pred_date:
-        st.session_state["race_date"] = pred_date_val
-        race_date = pred_date_val
+    prev_pred_date_str = str(st.session_state.get("race_date", default_today)).strip()
+    try:
+        prev_pred_date_obj = pd.to_datetime(prev_pred_date_str).date()
+    except Exception:
+        prev_pred_date_obj = pd.to_datetime(default_today).date()
+
+    picked_date_obj = st.date_input(
+        "📅 対象日",
+        value=prev_pred_date_obj,
+        key=f"predict_race_date_picker_{selected_venue}",
+    )
+
+    if isinstance(picked_date_obj, (list, tuple)):
+        picked_date_obj = picked_date_obj[0] if picked_date_obj else prev_pred_date_obj
+
+    picked_date_str = pd.Timestamp(picked_date_obj).strftime("%Y-%m-%d")
+    if picked_date_str != prev_pred_date_str:
+        st.session_state["race_date"] = picked_date_str
+        race_date = picked_date_str
         ok_dt, msg_dt = sync_all_draft_and_meta_to_github(
             venue=selected_venue,
             race_date=race_date,
@@ -1938,8 +1947,8 @@ if page_mode == "🎯 予想・入力":
         )
         st.session_state["last_draft_sync_status"] = (ok_dt, msg_dt)
         st.rerun()
-    elif pred_date_val:
-        race_date = pred_date_val
+    else:
+        race_date = picked_date_str
 
     if st.button(
         f"🌐 公式サイトから {selected_venue} {target_race_no}R（{race_date}）を取得して反映",
@@ -2470,9 +2479,23 @@ else:
         else:
             st.caption("現在の状態：**☁️ 通常モード（本データ `venues/` へ保存）**")
 
-        prev_race_date = str(st.session_state.get("race_date", default_today))
-        new_race_date = st.text_input("対象日（YYYY-MM-DD）", value=prev_race_date)
-        if new_race_date != prev_race_date:
+        prev_race_date_str = str(st.session_state.get("race_date", default_today)).strip()
+        try:
+            prev_race_date_obj = pd.to_datetime(prev_race_date_str).date()
+        except Exception:
+            prev_race_date_obj = pd.to_datetime(default_today).date()
+
+        picked_data_date_obj = st.date_input(
+            "📅 対象日",
+            value=prev_race_date_obj,
+            key=f"data_race_date_picker_{selected_venue}",
+        )
+
+        if isinstance(picked_data_date_obj, (list, tuple)):
+            picked_data_date_obj = picked_data_date_obj[0] if picked_data_date_obj else prev_race_date_obj
+
+        new_race_date = pd.Timestamp(picked_data_date_obj).strftime("%Y-%m-%d")
+        if new_race_date != prev_race_date_str:
             st.session_state["race_date"] = new_race_date
             race_date = new_race_date
             ok_d_chg, msg_d_chg = sync_all_draft_and_meta_to_github(
@@ -2483,6 +2506,9 @@ else:
                 guest_id=active_gid,
             )
             st.session_state["last_draft_sync_status"] = (ok_d_chg, msg_d_chg)
+            st.rerun()
+        else:
+            race_date = new_race_date
 
         btn_d1, btn_d2 = st.columns(2)
         with btn_d1:
@@ -2602,4 +2628,5 @@ else:
             st.error(f"{added_cnt}件を反映しましたが、保存・同期で問題が起きました：{msg}")
 
     render_bottom_page_switcher("data")
-# ==================== [3/3 END] ====================
+# ==================== [4/4 END] ====================
+
