@@ -1,7 +1,4 @@
 {
-  "last_venue": "宮島",
-  "last_race_date": "2026-12-10",
-  "last_target_race_no": 1,
   "venues": {
     "常滑": {
       "date": "2026-12-09",
@@ -2157,7 +2154,7 @@
       "date": "2026-12-10",
       "bulk_ranks": "\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1",
       "races": {
-        "r1": "",
+        "r1": "213",
         "r2": "",
         "r3": "",
         "r4": "",
