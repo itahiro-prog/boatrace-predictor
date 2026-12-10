@@ -13,6 +13,7 @@ import pandas as pd
 import requests
 import streamlit as st
 import streamlit.components.v1 as components
+from bs4 import BeautifulSoup
 
 st.set_page_config(
     page_title="競艇当てるくん",
@@ -32,6 +33,13 @@ VENUES: List[str] = [
     "尼崎", "鳴門", "丸亀", "児島", "宮島", "徳山",
     "下関", "若松", "芦屋", "福岡", "唐津", "大村",
 ]
+
+VENUE_JCD_MAP: Dict[str, str] = {
+    "桐生": "01", "戸田": "02", "江戸川": "03", "平和島": "04", "多摩川": "05", "浜名湖": "06",
+    "蒲郡": "07", "常滑": "08", "津": "09", "三国": "10", "びわこ": "11", "住之江": "12",
+    "尼崎": "13", "鳴門": "14", "丸亀": "15", "児島": "16", "宮島": "17", "徳山": "18",
+    "下関": "19", "若松": "20", "芦屋": "21", "福岡": "22", "唐津": "23", "大村": "24",
+}
 
 PAGE_OPTIONS: List[str] = [
     "🎯 予想・入力",
@@ -251,11 +259,6 @@ def auto_save_race_result_to_past(
     guest_id: Optional[str] = None,
     push_github: bool = False,
 ) -> Tuple[bool, str, bool]:
-    """
-    有効な3連単結果が入力されたら、まずローカルCSVへ即時保存し、
-    push_github=True のときのみ GitHub へも自動プッシュする。
-    戻り値: (成功か, メッセージ, 保存を実行したか)
-    """
     norm = normalize_sanrentan(raw_result)
     if not norm:
         return True, "", False
@@ -291,18 +294,236 @@ def auto_save_race_result_to_past(
             }])
             new_df = pd.concat([cur_df, add_row], ignore_index=True)
 
-    # 1. ローカルCSVへ即時保存（常に実行）
-    ok_local, msg_local = save_past_df(venue, new_df, guest_id=guest_id, push_github=False)
+    ok_local, _ = save_past_df(venue, new_df, guest_id=guest_id, push_github=False)
     if not push_github:
         return ok_local, f"{race_label}（{norm}）をローカル即時保存しました（GitHub自動プッシュ：OFF）。", True
 
-    # 2. GitHub自動プッシュ（ON時のみ実行）
     ok_gh, msg_gh = sync_csv_to_github(venue, new_df, guest_id=guest_id)
     return (
         ok_local and ok_gh,
         f"{race_label}（{norm}）をローカル即時保存し、GitHubへプッシュしました（{msg_gh}）。",
         True,
     )
+
+
+def _fetch_official_html(page_type: str, venue: str, race_date: str, race_no: int) -> Optional[str]:
+    jcd = VENUE_JCD_MAP.get(venue)
+    if not jcd:
+        return None
+    hd = re.sub(r"[^0-9]", "", str(race_date or ""))
+    if len(hd) != 8:
+        hd = pd.Timestamp.today().strftime("%Y%m%d")
+    rno = max(1, min(12, int(race_no)))
+
+    url = f"https://www.boatrace.jp/owpc/pc/race/{page_type}?rno={rno}&jcd={jcd}&hd={hd}"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept-Language": "ja,en-US;q=0.9,en;q=0.8",
+    }
+    try:
+        resp = requests.get(url, headers=headers, timeout=15)
+        if resp.status_code == 200 and resp.text:
+            return resp.text
+    except Exception:
+        pass
+    return None
+
+
+def parse_racelist_ranks_and_motors(html_text: str) -> Tuple[Dict[int, str], Dict[int, str]]:
+    ranks: Dict[int, str] = {b: "" for b in range(1, 7)}
+    motors: Dict[int, str] = {b: "" for b in range(1, 7)}
+    if not html_text:
+        return ranks, motors
+
+    soup = BeautifulSoup(html_text, "html.parser")
+    tbodies = soup.select("div.table1 table tbody")
+    if len(tbodies) < 6:
+        tbodies = soup.find_all("tbody")
+
+    for idx in range(min(6, len(tbodies))):
+        boat_no = idx + 1
+        text_block = tbodies[idx].get_text(" ", strip=True)
+
+        m_rank = re.search(r"\b(A1|A2|B1|B2)\b", text_block)
+        if m_rank:
+            ranks[boat_no] = m_rank.group(1).upper()
+
+        nums = re.findall(r"\b([1-9][0-9]{0,2})\b", text_block)
+        for cand in nums:
+            val = int(cand)
+            if 1 <= val <= 199:
+                motors[boat_no] = str(val)
+                break
+
+    return ranks, motors
+
+
+def parse_beforeinfo_exhibits(html_text: str) -> Dict[int, str]:
+    exhibits: Dict[int, str] = {b: "" for b in range(1, 7)}
+    if not html_text:
+        return exhibits
+
+    soup = BeautifulSoup(html_text, "html.parser")
+    tbodies = soup.select("div.table1 table tbody")
+    if len(tbodies) < 6:
+        tbodies = soup.find_all("tbody")
+
+    for idx in range(min(6, len(tbodies))):
+        boat_no = idx + 1
+        text_block = tbodies[idx].get_text(" ", strip=True)
+        m_ex = re.search(r"\b(6\.[0-9]{2}|7\.[0-9]{2})\b", text_block)
+        if m_ex:
+            exhibits[boat_no] = m_ex.group(1)
+
+    return exhibits
+
+
+def parse_raceresult_sanrentan(html_text: str) -> str:
+    if not html_text:
+        return ""
+
+    soup = BeautifulSoup(html_text, "html.parser")
+    for sel in [
+        "table.is-w495",
+        "div.table1 table",
+        "table",
+    ]:
+        for tbl in soup.select(sel):
+            t_text = tbl.get_text(" ", strip=True)
+            if "3連単" in t_text or "着" in t_text:
+                m_dash = re.search(r"\b([1-6])\s*[-－=＝]\s*([1-6])\s*[-－=＝]\s*([1-6])\b", t_text)
+                if m_dash:
+                    b1, b2, b3 = m_dash.group(1), m_dash.group(2), m_dash.group(3)
+                    if len({b1, b2, b3}) == 3:
+                        return f"{b1}-{b2}-{b3}"
+
+    full_text = soup.get_text(" ", strip=True)
+    m_full = re.search(r"3連単[^1-6]{0,30}([1-6])\s*[-－=＝]\s*([1-6])\s*[-－=＝]\s*([1-6])", full_text)
+    if m_full:
+        b1, b2, b3 = m_full.group(1), m_full.group(2), m_full.group(3)
+        if len({b1, b2, b3}) == 3:
+            return f"{b1}-{b2}-{b3}"
+
+    return ""
+
+
+def fetch_and_apply_official_race(
+    venue: str,
+    race_date: str,
+    race_no: int,
+    guest_id: Optional[str] = None,
+    push_github: bool = False,
+) -> Tuple[bool, str]:
+    safe_r = max(1, min(12, int(race_no)))
+    html_list = _fetch_official_html("racelist", venue, race_date, safe_r)
+    html_before = _fetch_official_html("beforeinfo", venue, race_date, safe_r)
+    html_result = _fetch_official_html("raceresult", venue, race_date, safe_r)
+
+    if not any([html_list, html_before, html_result]):
+        return False, f"公式サイトから {venue} {safe_r}R（{race_date}）のデータを取得できませんでした。"
+
+    v_cache = _ensure_venue_rank_cache(venue)
+    m_cache, e_cache = _ensure_venue_motor_exhibit_cache(venue)
+    res_cache = _ensure_race_results_cache(venue)
+
+    updated_parts: List[str] = []
+
+    if html_list:
+        ranks_map, motors_map = parse_racelist_ranks_and_motors(html_list)
+        if any(ranks_map.values()):
+            for b_no, rk in ranks_map.items():
+                if rk:
+                    v_cache[safe_r][b_no] = rk
+            updated_parts.append("級別")
+        if any(motors_map.values()):
+            for b_no, mt in motors_map.items():
+                if mt:
+                    m_cache[safe_r][b_no] = mt
+            updated_parts.append("モーター")
+
+    if html_before:
+        ex_map = parse_beforeinfo_exhibits(html_before)
+        if any(ex_map.values()):
+            for b_no, ex_v in ex_map.items():
+                if ex_v:
+                    e_cache[safe_r][b_no] = ex_v
+            updated_parts.append("展示")
+
+    sanrentan_val = parse_raceresult_sanrentan(html_result or "")
+    if sanrentan_val:
+        col_name = COLUMNS[safe_r - 1]
+        res_cache[col_name] = sanrentan_val
+        st.session_state[f"race_{col_name}"] = sanrentan_val
+        st.session_state[f"result_page_input_{venue}_{safe_r}"] = sanrentan_val
+        updated_parts.append(f"結果({sanrentan_val})")
+
+    _sync_race_keys_from_cache(venue, safe_r)
+    st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(venue)
+
+    if sanrentan_val:
+        auto_save_race_result_to_past(
+            venue=venue,
+            race_date=race_date,
+            race_no=safe_r,
+            raw_result=sanrentan_val,
+            guest_id=guest_id,
+            push_github=push_github,
+        )
+
+    sync_all_draft_and_meta_to_github(
+        venue=venue,
+        race_date=race_date,
+        target_race_no=safe_r,
+        push_github=push_github,
+        guest_id=guest_id,
+    )
+
+    if not updated_parts:
+        return False, f"{venue} {safe_r}R のページは取得しましたが、反映できる項目が見つかりませんでした（未開催・データ未公開の可能性）。"
+
+    return True, f"{venue} {safe_r}R（{race_date}）の公式データを反映しました：{' / '.join(updated_parts)}"
+
+
+def fetch_and_apply_official_result_only(
+    venue: str,
+    race_date: str,
+    race_no: int,
+    guest_id: Optional[str] = None,
+    push_github: bool = False,
+) -> Tuple[bool, str]:
+    safe_r = max(1, min(12, int(race_no)))
+    html_result = _fetch_official_html("raceresult", venue, race_date, safe_r)
+    if not html_result:
+        return False, f"公式サイトから {venue} {safe_r}R（{race_date}）の結果ページを取得できませんでした。"
+
+    sanrentan_val = parse_raceresult_sanrentan(html_result)
+    if not sanrentan_val:
+        return False, f"{venue} {safe_r}R（{race_date}）の確定3連単が見つかりませんでした（未確定・未公開の可能性）。"
+
+    res_cache = _ensure_race_results_cache(venue)
+    col_name = COLUMNS[safe_r - 1]
+    res_cache[col_name] = sanrentan_val
+    st.session_state[f"race_{col_name}"] = sanrentan_val
+    st.session_state[f"result_page_input_{venue}_{safe_r}"] = sanrentan_val
+
+    ok_auto, msg_auto, _ = auto_save_race_result_to_past(
+        venue=venue,
+        race_date=race_date,
+        race_no=safe_r,
+        raw_result=sanrentan_val,
+        guest_id=guest_id,
+        push_github=push_github,
+    )
+    sync_all_draft_and_meta_to_github(
+        venue=venue,
+        race_date=race_date,
+        target_race_no=safe_r,
+        push_github=push_github,
+        guest_id=guest_id,
+    )
+
+    detail = msg_auto or f"{safe_r}R（{sanrentan_val}）を反映しました。"
+    return ok_auto, f"公式結果（{sanrentan_val}）を取得して反映しました。{detail}"
 # ==================== [1/3 END] ====================
 
 # ==================== [2/3 START] ====================
@@ -1117,9 +1338,7 @@ if "_guest_init_done" not in st.session_state:
     default_gid = url_gid if url_gid else "yoko"
     st.session_state["guest_id"] = default_gid
     set_query_guest_id(default_gid)
-    # 初期状態はゲストモード（GitHub本データ保護のためOFF）
     st.session_state["github_write_enabled"] = False
-    # 結果入力時のGitHub自動プッシュ初期値（OFF＝ローカル即時保存のみ、ON＝GitHubへも自動プッシュ）
     st.session_state["auto_github_push"] = False
 
 
@@ -1128,7 +1347,6 @@ def is_guest_mode() -> bool:
 
 
 def can_write_github_target() -> bool:
-    """通常モードON、またはゲストID指定時（venues/guests/{ID}/へ保存）にGitHub書き込み対象とする。"""
     if not is_guest_mode():
         return True
     return bool(get_active_guest_id())
@@ -1576,7 +1794,6 @@ elif is_guest_mode():
 
 selected_venue = st.session_state["selected_venue"]
 
-# 全24場をスマホ向け3列×8段で常時ボタン表示（折りたたみなし）
 st.caption(f"🏟️ 開催場選択（現在：{selected_venue}）")
 for row_start in range(0, len(VENUES), 3):
     btn_cols = st.columns(3)
@@ -1610,7 +1827,6 @@ st.divider()
 
 if page_mode == "🎯 予想・入力":
     st.caption("対象レース選択（1R〜12R ／ ✅:ランク済 🏁:結果済）")
-    # スマホ向け2列×6段（1〜2R / 3〜4R / 5〜6R / 7〜8R / 9〜10R / 11〜12R）
     for r_row_start in range(1, 13, 2):
         race_btn_cols = st.columns(2)
         for offset in range(2):
@@ -1643,6 +1859,26 @@ if page_mode == "🎯 予想・入力":
 
     target_race_no = int(st.session_state["target_race_no"])
     target_race_idx = target_race_no - 1
+
+    if st.button(
+        f"🌐 公式サイトから {selected_venue} {target_race_no}R（{race_date}）を取得して反映",
+        key=f"fetch_official_btn_{selected_venue}_{target_race_no}",
+        use_container_width=True,
+    ):
+        with st.spinner("公式サイトから級別・モーター・展示・結果を取得中..."):
+            ok_off, msg_off = fetch_and_apply_official_race(
+                venue=selected_venue,
+                race_date=race_date,
+                race_no=target_race_no,
+                guest_id=active_gid,
+                push_github=is_auto_github_push_enabled(),
+            )
+        st.session_state["last_official_fetch_msg"] = (ok_off, msg_off)
+        st.rerun()
+
+    if "last_official_fetch_msg" in st.session_state:
+        ok_f, msg_f = st.session_state["last_official_fetch_msg"]
+        (st.success if ok_f else st.warning)(msg_f)
 
     st.subheader(f"🏅 選手ランク選択（{target_race_no}R・1〜6号艇）")
     upper_changed = False
@@ -1743,7 +1979,6 @@ if page_mode == "🎯 予想・入力":
 
         me_changed = False
 
-        # ① モーター番号（1〜6号艇）をスマホ向け2列×3段で入力
         st.markdown("##### モーター番号（1〜6号艇）")
         for boat_row in ((1, 2), (3, 4), (5, 6)):
             m_cols = st.columns(2)
@@ -1763,7 +1998,6 @@ if page_mode == "🎯 予想・入力":
                     m_cache[target_race_no][boat_no] = no_val
                     me_changed = True
 
-        # ② 展示タイム（1〜6号艇）をスマホ向け2列×3段で入力
         st.markdown("##### 展示タイム（1〜6号艇・秒）")
         for boat_row in ((1, 2), (3, 4), (5, 6)):
             e_cols = st.columns(2)
@@ -1899,6 +2133,42 @@ elif page_mode == "🏁 結果・判定":
             st.table(pd.DataFrame(dark_horses))
 
     st.divider()
+
+    if st.button(
+        f"🌐 公式から {selected_venue} {target_race_no}R の確定結果（3連単）を取得して判定",
+        key=f"fetch_official_result_btn_{selected_venue}_{target_race_no}",
+        type="secondary",
+        use_container_width=True,
+    ):
+        with st.spinner("公式サイトから確定結果（3連単）を取得中..."):
+            ok_res_off, msg_res_off = fetch_and_apply_official_result_only(
+                venue=selected_venue,
+                race_date=race_date,
+                race_no=target_race_no,
+                guest_id=active_gid,
+                push_github=is_auto_github_push_enabled(),
+            )
+        st.session_state["last_official_result_msg"] = (ok_res_off, msg_res_off)
+        if ok_res_off:
+            past_df = load_past_df(selected_venue, guest_id=active_gid)
+            race_inputs = _get_current_race_inputs(selected_venue)
+            stats_df, combo_cnt = compute_stats(past_df)
+            favorites, mid_horses, dark_horses = predict_sanrentan(
+                stats_df=stats_df,
+                combo_cnt=combo_cnt,
+                race_inputs=race_inputs,
+                parsed_race_ranks=parsed_race_ranks,
+                target_race_idx=target_race_idx,
+                race_motors=current_race_motors,
+                race_exhibits=current_race_exhibits,
+                motor_ascending=motor_ascending,
+            )
+        st.rerun()
+
+    if "last_official_result_msg" in st.session_state:
+        ok_rf, msg_rf = st.session_state["last_official_result_msg"]
+        (st.success if ok_rf else st.warning)(msg_rf)
+
     st.markdown(f"#### 📝 {target_race_no}R 実際の結果入力（ローカル即時保存）")
     res_cache = _ensure_race_results_cache(selected_venue)
     prev_val = str(res_cache.get(target_col, ""))
@@ -2252,4 +2522,3 @@ else:
 
     render_bottom_page_switcher("data")
 # ==================== [3/3 END] ====================
-
