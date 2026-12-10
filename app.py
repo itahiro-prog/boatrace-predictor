@@ -33,7 +33,12 @@ VENUES: List[str] = [
     "下関", "若松", "芦屋", "福岡", "唐津", "大村",
 ]
 
-PAGE_OPTIONS: List[str] = ["🎯 予想・入力", "📊 成績・グラフ", "☁️ データ・保存"]
+PAGE_OPTIONS: List[str] = [
+    "🎯 予想・入力",
+    "🏁 結果・判定",
+    "📊 成績・グラフ",
+    "☁️ データ・保存",
+]
 
 COLUMNS: List[str] = [
     "r1", "r2", "r3", "r4", "r5", "r6",
@@ -158,7 +163,7 @@ def put_github_file_safe(
         try:
             put_resp = requests.put(api_url, headers=headers, json=payload, timeout=20)
             if put_resp.status_code in (200, 201):
-                return True, f"GitHub の {rel_path}（{branch}）へ最新状態で保存しました。"
+                return True, f"GitHub の {rel_path}（{branch}）へ保存しました。"
             if put_resp.status_code == 409 and attempt == 0:
                 continue
             return False, f"GitHub 保存失敗 ({put_resp.status_code}): {put_resp.text}"
@@ -225,6 +230,79 @@ def save_past_df(
     if not push_github:
         return True, f"ローカル（{local_path}）に保存しました。"
     return sync_csv_to_github(venue, clean_df, guest_id=guest_id)
+
+
+def normalize_sanrentan(val: str) -> str:
+    digits = [ch for ch in str(val).strip() if ch in "123456"]
+    if len(digits) == 3 and len(set(digits)) == 3:
+        return f"{digits[0]}-{digits[1]}-{digits[2]}"
+    cleaned = str(val).strip().replace("＝", "=").replace("－", "-")
+    parts = [p.strip() for p in cleaned.split("-") if p.strip() in {"1", "2", "3", "4", "5", "6"}]
+    if len(parts) == 3 and len(set(parts)) == 3:
+        return "-".join(parts)
+    return ""
+
+
+def auto_save_race_result_to_past(
+    venue: str,
+    race_date: str,
+    race_no: int,
+    raw_result: str,
+    guest_id: Optional[str] = None,
+    push_github: bool = False,
+) -> Tuple[bool, str, bool]:
+    """
+    有効な3連単結果が入力されたら、まずローカルCSVへ即時保存し、
+    push_github=True のときのみ GitHub へも自動プッシュする。
+    戻り値: (成功か, メッセージ, 保存を実行したか)
+    """
+    norm = normalize_sanrentan(raw_result)
+    if not norm:
+        return True, "", False
+
+    safe_date = str(race_date or "").strip() or pd.Timestamp.today().strftime("%Y-%m-%d")
+    race_label = f"{int(race_no)}R"
+    raw_clean = str(raw_result or "").strip()
+
+    cur_df = load_past_df(venue, guest_id=guest_id).copy()
+    if cur_df.empty:
+        new_df = pd.DataFrame([{
+            "date": safe_date,
+            "race_no": race_label,
+            "sanrentan": norm,
+            "raw_input": raw_clean,
+        }])
+    else:
+        mask = (cur_df["date"].astype(str) == safe_date) & (cur_df["race_no"].astype(str) == race_label)
+        if mask.any():
+            existing_norm = str(cur_df.loc[mask, "sanrentan"].iloc[0])
+            existing_raw = str(cur_df.loc[mask, "raw_input"].iloc[0])
+            if existing_norm == norm and existing_raw == raw_clean:
+                return True, f"{race_label}（{norm}）は保存済みです。", False
+            cur_df.loc[mask, "sanrentan"] = norm
+            cur_df.loc[mask, "raw_input"] = raw_clean
+            new_df = cur_df
+        else:
+            add_row = pd.DataFrame([{
+                "date": safe_date,
+                "race_no": race_label,
+                "sanrentan": norm,
+                "raw_input": raw_clean,
+            }])
+            new_df = pd.concat([cur_df, add_row], ignore_index=True)
+
+    # 1. ローカルCSVへ即時保存（常に実行）
+    ok_local, msg_local = save_past_df(venue, new_df, guest_id=guest_id, push_github=False)
+    if not push_github:
+        return ok_local, f"{race_label}（{norm}）をローカル即時保存しました（GitHub自動プッシュ：OFF）。", True
+
+    # 2. GitHub自動プッシュ（ON時のみ実行）
+    ok_gh, msg_gh = sync_csv_to_github(venue, new_df, guest_id=guest_id)
+    return (
+        ok_local and ok_gh,
+        f"{race_label}（{norm}）をローカル即時保存し、GitHubへプッシュしました（{msg_gh}）。",
+        True,
+    )
 # ==================== [1/3 END] ====================
 
 # ==================== [2/3 START] ====================
@@ -320,17 +398,6 @@ def load_venue_draft(
     if venue in store:
         return _normalize_single_draft(store[venue], default_date)
     return _empty_single_draft(default_date)
-
-
-def normalize_sanrentan(val: str) -> str:
-    digits = [ch for ch in str(val).strip() if ch in "123456"]
-    if len(digits) == 3 and len(set(digits)) == 3:
-        return f"{digits[0]}-{digits[1]}-{digits[2]}"
-    cleaned = str(val).strip().replace("＝", "=").replace("－", "-")
-    parts = [p.strip() for p in cleaned.split("-") if p.strip() in {"1", "2", "3", "4", "5", "6"}]
-    if len(parts) == 3 and len(set(parts)) == 3:
-        return "-".join(parts)
-    return ""
 
 
 def rank_pick_key(venue: str, race_no: int, boat_no: int) -> str:
@@ -954,7 +1021,8 @@ components.html(
                 const isRaceResult =
                     ph.includes("1-2-3") ||
                     ph.includes("2-4-1") ||
-                    /^R(1[0-2]|[1-9])$/i.test(aria);
+                    /^R(1[0-2]|[1-9])$/i.test(aria) ||
+                    aria.includes("確定結果（3連単）");
 
                 const isMotorOrExhibit =
                     aria.includes("モーター") ||
@@ -1014,17 +1082,23 @@ if "_guest_init_done" not in st.session_state:
     set_query_guest_id(default_gid)
     # 初期状態はゲストモード（GitHub本データ保護のためOFF）
     st.session_state["github_write_enabled"] = False
+    # 結果入力時のGitHub自動プッシュ初期値（OFF＝ローカル即時保存のみ、ON＝GitHubへも自動プッシュ）
+    st.session_state["auto_github_push"] = False
 
 
 def is_guest_mode() -> bool:
     return not bool(st.session_state.get("github_write_enabled", False))
 
 
-def should_push_github() -> bool:
-    """通常モードON、またはゲストID指定時（venues/guests/{ID}/へ保存）にGitHubへ書き込む。"""
+def can_write_github_target() -> bool:
+    """通常モードON、またはゲストID指定時（venues/guests/{ID}/へ保存）にGitHub書き込み対象とする。"""
     if not is_guest_mode():
         return True
     return bool(get_active_guest_id())
+
+
+def is_auto_github_push_enabled() -> bool:
+    return bool(st.session_state.get("auto_github_push", False)) and can_write_github_target()
 
 
 if "selected_venue" not in st.session_state:
@@ -1183,7 +1257,7 @@ def sync_all_draft_and_meta_to_github(
     venue: str,
     race_date: str,
     target_race_no: int,
-    push_github: bool = True,
+    push_github: bool = False,
     guest_id: Optional[str] = None,
 ) -> Tuple[bool, str]:
     safe_venue = venue if venue in VENUES else "常滑"
@@ -1232,14 +1306,14 @@ def sync_all_draft_and_meta_to_github(
             text_content=json_str,
             commit_msg=f"Auto-save {rel_draft_path} ({safe_venue} {safe_race}R {safe_date})",
         )
-    return True, "ローカルに保存しました。"
+    return True, "ローカルに自動保存しました。"
 
 
 def clear_venue_draft_and_inputs(
     venue: str,
     race_date: str,
     target_race_no: int = 1,
-    push_github: bool = True,
+    push_github: bool = False,
     guest_id: Optional[str] = None,
 ) -> Tuple[bool, str]:
     safe_venue = venue if venue in VENUES else "常滑"
@@ -1356,15 +1430,20 @@ if st.session_state.pop("_pending_upper_sync", False):
     _sync_race_keys_from_cache(cur_v_u, cur_r_u)
 
 
-def _set_target_race(race_num: int) -> None:
+def _set_target_race(race_num: int, next_page: Optional[str] = None) -> None:
     new_r = max(1, min(12, int(race_num)))
     st.session_state["target_race_no"] = new_r
+    if next_page in PAGE_OPTIONS:
+        st.session_state["active_page"] = next_page
     cur_v = st.session_state.get("selected_venue", "常滑")
     cur_d = st.session_state.get("race_date", default_today)
     _sync_race_keys_from_cache(cur_v, new_r)
-    push_gh = should_push_github()
     ok_m, msg_m = sync_all_draft_and_meta_to_github(
-        cur_v, cur_d, new_r, push_github=push_gh, guest_id=get_active_guest_id()
+        cur_v,
+        cur_d,
+        new_r,
+        push_github=is_auto_github_push_enabled(),
+        guest_id=get_active_guest_id(),
     )
     st.session_state["last_draft_sync_status"] = (ok_m, msg_m)
 
@@ -1385,7 +1464,7 @@ def switch_venue(next_venue: str) -> None:
     cur_date = st.session_state.get("race_date", default_today)
     cur_race = int(st.session_state.get("target_race_no", 1))
     gid = get_active_guest_id()
-    push_gh = should_push_github()
+    push_gh = is_auto_github_push_enabled()
     ok_d, msg_d = sync_all_draft_and_meta_to_github(
         cur_venue, cur_date, cur_race, push_github=push_gh, guest_id=gid
     )
@@ -1529,7 +1608,6 @@ if page_mode == "🎯 予想・入力":
     target_race_idx = target_race_no - 1
 
     st.subheader(f"🏅 選手ランク選択（{target_race_no}R・1〜6号艇）")
-    # スマホ向け2段3列（上段：1〜3号艇、下段：4〜6号艇）
     upper_changed = False
     for boat_row in ((1, 2, 3), (4, 5, 6)):
         r_cols = st.columns(3)
@@ -1555,6 +1633,9 @@ if page_mode == "🎯 予想・入力":
 
     if upper_changed:
         st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
+        sync_all_draft_and_meta_to_github(
+            selected_venue, race_date, target_race_no, push_github=False, guest_id=active_gid
+        )
         st.rerun()
 
     with st.expander("📋 レース別ランクをリスト選択（省スペース・軽量）", expanded=False):
@@ -1610,6 +1691,9 @@ if page_mode == "🎯 予想・入力":
 
         if lower_changed:
             st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
+            sync_all_draft_and_meta_to_github(
+                selected_venue, race_date, target_race_no, push_github=False, guest_id=active_gid
+            )
             st.rerun()
 
     with st.expander(f"⚙️ モーター番号・展示タイム入力（{target_race_no}R・任意）", expanded=False):
@@ -1663,6 +1747,9 @@ if page_mode == "🎯 予想・入力":
                     me_changed = True
 
         if me_changed:
+            sync_all_draft_and_meta_to_github(
+                selected_venue, race_date, target_race_no, push_github=False, guest_id=active_gid
+            )
             st.rerun()
 
     motor_ascending = _is_motor_ascending(selected_venue)
@@ -1670,20 +1757,6 @@ if page_mode == "🎯 予想・入力":
     current_race_exhibits: Dict[str, Optional[float]] = _get_race_exhibits_dict(selected_venue, target_race_no)
     parsed_race_ranks = cache_to_matrix(selected_venue)
     st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
-
-    st.subheader("📝 レース結果入力（r1〜r12）")
-    res_cache = _ensure_race_results_cache(selected_venue)
-    # スマホ向け2列×6段（R1&R2 / R3&R4 ... R11&R12）
-    for r_start in range(0, 12, 2):
-        r_cols = st.columns(2)
-        for offset in range(2):
-            idx = r_start + offset
-            with r_cols[offset]:
-                ph = "例: 1-2-3" if idx < 6 else "例: 2-4-1"
-                val = st.text_input(COLUMNS[idx].upper(), key=f"race_{COLUMNS[idx]}", placeholder=ph)
-                res_cache[COLUMNS[idx]] = val
-                race_inputs[idx] = val
-
     stats_df, combo_cnt = compute_stats(past_df)
 
     favorites, mid_horses, dark_horses = predict_sanrentan(
@@ -1697,7 +1770,7 @@ if page_mode == "🎯 予想・入力":
         motor_ascending=motor_ascending,
     )
 
-    st.subheader(f"🔎 予想結果：{target_race_no}R（本命3点・中穴3点・大穴3点）")
+    st.subheader(f"🔎 予想プレビュー：{selected_venue} {target_race_no}R（本命3点・中穴3点・大穴3点）")
     col_p1, col_p2, col_p3 = st.columns(3)
     with col_p1:
         st.markdown(f"#### 🎯 本命3点（{target_race_no}R）")
@@ -1720,12 +1793,132 @@ if page_mode == "🎯 予想・入力":
         else:
             st.info("データが蓄積されると大穴候補が表示されます。")
 
+    st.divider()
+    if st.button(
+        f"🏁 {target_race_no}R の「結果」ページへ進む（結果入力・的中判定）",
+        key="go_to_result_page_btn",
+        type="primary",
+        use_container_width=True,
+    ):
+        sync_all_draft_and_meta_to_github(
+            selected_venue,
+            race_date,
+            target_race_no,
+            push_github=is_auto_github_push_enabled(),
+            guest_id=active_gid,
+        )
+        st.session_state["active_page"] = "🏁 結果・判定"
+        st.rerun()
+
+    render_bottom_page_switcher("predict")
+
+elif page_mode == "🏁 結果・判定":
+    target_race_no = int(st.session_state["target_race_no"])
+    target_race_idx = target_race_no - 1
+    target_col = COLUMNS[target_race_idx]
+
+    st.subheader(f"🏁 {selected_venue} {target_race_no}R 予想結果・着順入力・的中判定")
+
+    st.toggle(
+        "結果入力時に GitHub へも自動プッシュする（OFF時はローカルCSVへ即時保存のみ）",
+        key="auto_github_push",
+    )
+    if is_auto_github_push_enabled():
+        st.caption("保存モード：**ローカル即時保存 ＋ GitHub自動プッシュ ON**")
+    elif bool(st.session_state.get("auto_github_push", False)) and not can_write_github_target():
+        st.caption("保存モード：**ローカル即時保存のみ**（ゲストID未設定のためGitHub自動プッシュは抑止中）")
+    else:
+        st.caption("保存モード：**ローカル即時保存のみ（GitHub自動プッシュ OFF）**")
+
+    motor_ascending = _is_motor_ascending(selected_venue)
+    current_race_motors: Dict[str, object] = _get_race_motors_dict(selected_venue, target_race_no)
+    current_race_exhibits: Dict[str, Optional[float]] = _get_race_exhibits_dict(selected_venue, target_race_no)
+    parsed_race_ranks = cache_to_matrix(selected_venue)
+    stats_df, combo_cnt = compute_stats(past_df)
+
+    favorites, mid_horses, dark_horses = predict_sanrentan(
+        stats_df=stats_df,
+        combo_cnt=combo_cnt,
+        race_inputs=race_inputs,
+        parsed_race_ranks=parsed_race_ranks,
+        target_race_idx=target_race_idx,
+        race_motors=current_race_motors,
+        race_exhibits=current_race_exhibits,
+        motor_ascending=motor_ascending,
+    )
+
+    col_r1, col_r2, col_r3 = st.columns(3)
+    with col_r1:
+        st.markdown(f"#### 🎯 本命3点（{target_race_no}R）")
+        if favorites:
+            st.table(pd.DataFrame(favorites))
+    with col_r2:
+        st.markdown(f"#### ⚡ 中穴3点（{target_race_no}R）")
+        if mid_horses:
+            st.table(pd.DataFrame(mid_horses))
+    with col_r3:
+        st.markdown(f"#### 💥 大穴3点（{target_race_no}R）")
+        if dark_horses:
+            st.table(pd.DataFrame(dark_horses))
+
+    st.divider()
+    st.markdown(f"#### 📝 {target_race_no}R 実際の結果入力（ローカル即時保存）")
+    res_cache = _ensure_race_results_cache(selected_venue)
+    prev_val = str(res_cache.get(target_col, ""))
+    entered_res = st.text_input(
+        f"{target_race_no}R 確定結果（3連単・例: 1-2-3 または 123）",
+        value=prev_val,
+        key=f"result_page_input_{selected_venue}_{target_race_no}",
+        placeholder="例: 1-2-3 または 123",
+    )
+
+    if entered_res != prev_val:
+        res_cache[target_col] = entered_res
+        st.session_state[f"race_{target_col}"] = entered_res
+        race_inputs[target_race_idx] = entered_res
+
+        push_gh = is_auto_github_push_enabled()
+        sync_all_draft_and_meta_to_github(
+            selected_venue,
+            race_date,
+            target_race_no,
+            push_github=push_gh,
+            guest_id=active_gid,
+        )
+        ok_auto, msg_auto, did_save = auto_save_race_result_to_past(
+            venue=selected_venue,
+            race_date=race_date,
+            race_no=target_race_no,
+            raw_result=entered_res,
+            guest_id=active_gid,
+            push_github=push_gh,
+        )
+        if did_save:
+            st.session_state["last_auto_save_msg"] = (ok_auto, msg_auto)
+            past_df = load_past_df(selected_venue, guest_id=active_gid)
+            stats_df, combo_cnt = compute_stats(past_df)
+            favorites, mid_horses, dark_horses = predict_sanrentan(
+                stats_df=stats_df,
+                combo_cnt=combo_cnt,
+                race_inputs=race_inputs,
+                parsed_race_ranks=parsed_race_ranks,
+                target_race_idx=target_race_idx,
+                race_motors=current_race_motors,
+                race_exhibits=current_race_exhibits,
+                motor_ascending=motor_ascending,
+            )
+
+    if "last_auto_save_msg" in st.session_state:
+        ok_a, msg_a = st.session_state["last_auto_save_msg"]
+        if msg_a:
+            (st.success if ok_a else st.warning)(msg_a)
+
     current_race_raw = race_inputs[target_race_idx] if 0 <= target_race_idx < len(race_inputs) else ""
     hit_info = judge_race_hit(current_race_raw, favorites, mid_horses, dark_horses)
 
     st.markdown(f"#### 🎯 的中判定（{target_race_no}R）")
     if hit_info["status"] == "pending":
-        st.caption(f"{target_race_no}R の着順結果（{COLUMNS[target_race_idx].upper()}）を入力すると的中判定が表示されます。")
+        st.caption(f"{target_race_no}R の確定結果を入力すると、自動で的中判定とローカル即時保存が行われます。")
     else:
         actual_str = str(hit_info["actual"])
         fav_ex = hit_info["fav_exact"]  # type: ignore[assignment]
@@ -1738,23 +1931,48 @@ if page_mode == "🎯 予想・入力":
         if fav_ex or mid_ex or hole_ex:
             hits_msg = []
             if fav_ex:
-                hits_msg.append(f"本命候補で3連単的中（{', '.join(fav_ex)}）")
+                hits_msg.append(f"本命3点で3連単的中（{', '.join(fav_ex)}）")
             if mid_ex:
-                hits_msg.append(f"中穴候補で3連単的中（{', '.join(mid_ex)}）")
+                hits_msg.append(f"中穴3点で3連単的中（{', '.join(mid_ex)}）")
             if hole_ex:
-                hits_msg.append(f"大穴候補で3連単的中（{', '.join(hole_ex)}）")
+                hits_msg.append(f"大穴3点で3連単的中（{', '.join(hole_ex)}）")
             st.success(f"🎉 **{target_race_no}R 結果：{actual_str}** → " + " / ".join(hits_msg))
         elif fav_tr or mid_tr or hole_tr:
             trio_msg = []
             if fav_tr:
-                trio_msg.append(f"本命候補に同3艇あり（{', '.join(fav_tr)}）")
+                trio_msg.append(f"本命3点に同3艇あり（{', '.join(fav_tr)}）")
             if mid_tr:
-                trio_msg.append(f"中穴候補に同3艇あり（{', '.join(mid_tr)}）")
+                trio_msg.append(f"中穴3点に同3艇あり（{', '.join(mid_tr)}）")
             if hole_tr:
-                trio_msg.append(f"大穴候補に同3艇あり（{', '.join(hole_tr)}）")
+                trio_msg.append(f"大穴3点に同3艇あり（{', '.join(hole_tr)}）")
             st.info(f"✨ **{target_race_no}R 結果：{actual_str}** → 3連単は不的中ですが、" + " / ".join(trio_msg))
         else:
-            st.warning(f"❌ **{target_race_no}R 結果：{actual_str}** → 今回の本命・中穴・大穴候補には該当なし（不的中）")
+            st.warning(f"❌ **{target_race_no}R 結果：{actual_str}** → 今回の本命・中穴・大穴には該当なし（不的中）")
+
+    st.divider()
+    nav_cols = st.columns(2)
+    with nav_cols[0]:
+        if st.button(
+            f"⬅️ {target_race_no}R の予想入力に戻る",
+            key="back_to_predict_btn",
+            use_container_width=True,
+        ):
+            st.session_state["active_page"] = "🎯 予想・入力"
+            st.rerun()
+
+    with nav_cols[1]:
+        if target_race_no < 12:
+            next_r = target_race_no + 1
+            if st.button(
+                f"➡️ 次のレース（{next_r}R）へ進む",
+                key="next_race_btn",
+                type="primary",
+                use_container_width=True,
+            ):
+                _set_target_race(next_r, next_page="🎯 予想・入力")
+                st.rerun()
+        else:
+            st.info("12Rまで完了しました。別の開催場を選ぶか「☁️ データ・保存」をご確認ください。")
 
     st.markdown("#### 📋 1R〜12R 的中・不的中一覧（結果入力済み）")
     hit_summary_df = build_hit_summary_df(
@@ -1768,9 +1986,9 @@ if page_mode == "🎯 予想・入力":
     if not hit_summary_df.empty:
         st.dataframe(hit_summary_df, use_container_width=True, hide_index=True)
     else:
-        st.caption("r1〜r12 に着順結果を入力すると、入力済みレースの的中・不的中一覧が表示されます。")
+        st.caption("結果が入力されたレースの的中・不的中一覧がここに表示されます。")
 
-    render_bottom_page_switcher("predict")
+    render_bottom_page_switcher("result")
 
 elif page_mode == "📊 成績・グラフ":
     stats_df, _ = compute_stats(past_df)
@@ -1852,6 +2070,11 @@ else:
             "通常モード（本データ venues/ へ直接保存）",
             key="github_write_enabled",
         )
+        st.toggle(
+            "結果入力時に GitHub へ自動プッシュする",
+            key="auto_github_push",
+        )
+
         if is_guest_mode() and active_gid:
             st.caption(f"現在の状態：**👤 ゲストモード（`venues/guests/{active_gid}/` へ保存）**")
         elif is_guest_mode():
@@ -1868,7 +2091,7 @@ else:
                 venue=selected_venue,
                 race_date=race_date,
                 target_race_no=int(st.session_state.get("target_race_no", 1)),
-                push_github=should_push_github(),
+                push_github=is_auto_github_push_enabled(),
                 guest_id=active_gid,
             )
             st.session_state["last_draft_sync_status"] = (ok_d_chg, msg_d_chg)
@@ -1882,7 +2105,7 @@ else:
                     race_date=cur_d,
                     bulk_ranks=cur_rk,
                     race_inputs=cur_rc,
-                    push_github=should_push_github(),
+                    push_github=can_write_github_target(),
                     guest_id=active_gid,
                 )
                 sync_all_draft_and_meta_to_github(
@@ -1899,6 +2122,13 @@ else:
                 ok_r, msg_r = reload_draft_from_github()
                 st.session_state["last_draft_sync_status"] = (ok_r, msg_r)
                 st.rerun()
+
+        if st.button("⬆️ 現在の過去CSVをGitHubへプッシュ", key="push_csv_now_btn", use_container_width=True):
+            if not can_write_github_target():
+                st.warning("ゲストID未設定のためGitHubへプッシュできません。ゲストIDを入力するか通常モードをONにしてください。")
+            else:
+                ok_p, msg_p = sync_csv_to_github(selected_venue, past_df, guest_id=active_gid)
+                (st.success if ok_p else st.warning)(msg_p)
 
         if "last_draft_sync_status" in st.session_state:
             ok_s, msg_s = st.session_state["last_draft_sync_status"]
@@ -1927,7 +2157,7 @@ else:
                     selected_venue,
                     up_df[["date", "race_no", "sanrentan", "raw_input"]],
                     guest_id=active_gid,
-                    push_github=should_push_github(),
+                    push_github=can_write_github_target(),
                 )
                 past_df = load_past_df(selected_venue, guest_id=active_gid)
                 (st.success if ok else st.warning)(msg)
@@ -1938,8 +2168,8 @@ else:
         st.dataframe(past_df, use_container_width=True)
 
     st.divider()
-    st.subheader("➕ 過去データに足し算（保存）")
-    if st.button("➕ 入力したレース結果を過去データに足し算して保存", type="primary"):
+    st.subheader("➕ r1〜r12 まとめ反映＆ドラフト初期化")
+    if st.button("➕ r1〜r12 を過去データにまとめて反映しドラフトをクリア", type="primary"):
         new_rows = []
         for idx, raw_val in enumerate(race_inputs):
             norm = normalize_sanrentan(raw_val)
@@ -1955,7 +2185,7 @@ else:
             st.warning("有効な3連単データ（例: 1-2-3 または 123）が1件も入力されていません。")
         else:
             updated_df = pd.concat([past_df, pd.DataFrame(new_rows)], ignore_index=True)
-            push_gh = should_push_github()
+            push_gh = can_write_github_target()
             ok_csv, msg_csv = save_past_df(
                 selected_venue,
                 updated_df,
@@ -1979,9 +2209,10 @@ else:
     if "last_save_status" in st.session_state:
         ok, msg, added_cnt = st.session_state["last_save_status"]
         if ok:
-            st.success(f"{added_cnt}件を過去データに足し算し、ドラフトを空にしました。{msg}")
+            st.success(f"{added_cnt}件を過去データに反映し、ドラフトを空にしました。{msg}")
         else:
-            st.error(f"{added_cnt}件を足し算しましたが、保存・同期で問題が起きました：{msg}")
+            st.error(f"{added_cnt}件を反映しましたが、保存・同期で問題が起きました：{msg}")
 
     render_bottom_page_switcher("data")
 # ==================== [3/3 END] ====================
+
