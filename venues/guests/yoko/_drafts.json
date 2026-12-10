@@ -1,7 +1,4 @@
 {
-  "last_venue": "尼崎",
-  "last_race_date": "2026-12-10",
-  "last_target_race_no": 1,
   "venues": {
     "常滑": {
       "date": "2026-12-09",
@@ -867,11 +864,11 @@
       "date": "2026-12-10",
       "bulk_ranks": "B2 B1 A2 B2 B1 B2\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1",
       "races": {
-        "r1": "",
-        "r2": "",
-        "r3": "",
-        "r4": "",
-        "r5": "",
+        "r1": "312",
+        "r2": "145",
+        "r3": "524",
+        "r4": "213",
+        "r5": "213",
         "r6": "",
         "r7": "",
         "r8": "",
