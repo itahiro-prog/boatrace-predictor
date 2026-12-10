@@ -995,11 +995,48 @@ st.markdown(
         flex-wrap: wrap !important;
         gap: 6px !important;
     }
-    div[data-testid="stHorizontalBlock"] button[kind="secondary"],
-    div[data-testid="stHorizontalBlock"] button[kind="primary"] {
-        padding-left: 4px !important;
-        padding-right: 4px !important;
-        font-size: 0.82rem !important;
+
+    /* スマホ画面（640px未満）でも st.columns を縦1列に崩さず横並び維持 */
+    @media (max-width: 640px) {
+        div[data-testid="stHorizontalBlock"] {
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            gap: 6px !important;
+            align-items: stretch !important;
+        }
+        div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"],
+        div[data-testid="stHorizontalBlock"] > div[data-testid="column"] {
+            flex: 1 1 0% !important;
+            width: 0 !important;
+            min-width: 0 !important;
+        }
+
+        /* 4列ブロック（ページ下部の4ページ切替）はスマホで 2列×2段 に折り返し */
+        div[data-testid="stHorizontalBlock"]:has(> div:nth-child(4):last-child) {
+            flex-wrap: wrap !important;
+            gap: 6px !important;
+        }
+        div[data-testid="stHorizontalBlock"]:has(> div:nth-child(4):last-child) > div[data-testid="stColumn"],
+        div[data-testid="stHorizontalBlock"]:has(> div:nth-child(4):last-child) > div[data-testid="column"] {
+            flex: 0 0 calc(50% - 3px) !important;
+            width: calc(50% - 3px) !important;
+            min-width: calc(50% - 3px) !important;
+        }
+
+        div[data-testid="stHorizontalBlock"] button[kind="secondary"],
+        div[data-testid="stHorizontalBlock"] button[kind="primary"] {
+            padding: 6px 4px !important;
+            font-size: 0.78rem !important;
+            min-height: 40px !important;
+            white-space: nowrap !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+        }
+        div[data-testid="stHorizontalBlock"] [data-baseweb="select"] > div {
+            padding-left: 6px !important;
+            padding-right: 4px !important;
+            font-size: 0.85rem !important;
+        }
     }
     </style>
     """,
