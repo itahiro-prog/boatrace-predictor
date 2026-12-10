@@ -35,6 +35,8 @@ VENUES: List[str] = [
 
 QUICK_VENUES: List[str] = ["常滑", "多摩川", "蒲郡", "住之江", "浜名湖", "尼崎"]
 
+PAGE_OPTIONS: List[str] = ["🎯 予想・入力", "📊 成績・グラフ", "☁️ データ・保存"]
+
 COLUMNS: List[str] = [
     "r1", "r2", "r3", "r4", "r5", "r6",
     "r7", "r8", "r9", "r10", "r11", "r12",
@@ -915,8 +917,8 @@ components.html(
                     /^R(1[0-2]|[1-9])$/i.test(aria);
 
                 const isMotorOrExhibit =
-                    aria.includes("モーター番号") ||
-                    aria.includes("展示タイム") ||
+                    aria.includes("モーター") ||
+                    aria.includes("展示") ||
                     ph.includes("6.72") ||
                     ph.includes("例: 24");
 
@@ -994,7 +996,7 @@ if "target_race_no" not in st.session_state:
 if "bulk_ranks_text" not in st.session_state:
     st.session_state["bulk_ranks_text"] = ""
 if "active_page" not in st.session_state:
-    st.session_state["active_page"] = "🎯 予想・入力"
+    st.session_state["active_page"] = PAGE_OPTIONS[0]
 
 
 def _ensure_race_results_cache(venue: str) -> Dict[str, str]:
@@ -1384,6 +1386,24 @@ def reload_draft_from_github() -> Tuple[bool, str]:
     return True, f"GitHub から最新ドラフトを再読込しました（{rel_draft_path}）。"
 
 
+def render_bottom_page_switcher(suffix: str) -> None:
+    st.divider()
+    st.caption("ページ切替")
+    p_cols = st.columns(len(PAGE_OPTIONS))
+    cur_page = st.session_state.get("active_page", PAGE_OPTIONS[0])
+    for idx, p_name in enumerate(PAGE_OPTIONS):
+        with p_cols[idx]:
+            if st.button(
+                p_name,
+                key=f"bottom_page_{suffix}_{idx}",
+                type="primary" if p_name == cur_page else "secondary",
+                use_container_width=True,
+            ):
+                if p_name != cur_page:
+                    st.session_state["active_page"] = p_name
+                    st.rerun()
+
+
 st.title("🚤 競艇当てるくん")
 
 active_gid = get_active_guest_id()
@@ -1400,6 +1420,7 @@ elif is_guest_mode():
 
 selected_venue = st.session_state["selected_venue"]
 
+st.caption("🏟️ よく使う開催場（ワンタップ切替）")
 q_cols = st.columns(len(QUICK_VENUES))
 for idx, v_name in enumerate(QUICK_VENUES):
     with q_cols[idx]:
@@ -1407,23 +1428,23 @@ for idx, v_name in enumerate(QUICK_VENUES):
             v_name,
             key=f"quick_venue_{v_name}",
             type="primary" if v_name == selected_venue else "secondary",
-            width="stretch",
+            use_container_width=True,
         ):
             switch_venue(v_name)
 
-with st.expander(f"🏟️ 全24場から選ぶ（現在：{selected_venue}）", expanded=False):
-    for row_start in range(0, len(VENUES), 6):
-        btn_cols = st.columns(6)
-        for idx, venue_name in enumerate(VENUES[row_start : row_start + 6]):
-            with btn_cols[idx]:
-                is_active = venue_name == selected_venue
-                if st.button(
-                    venue_name,
-                    key=f"venue_btn_{venue_name}",
-                    type="primary" if is_active else "secondary",
-                    width="stretch",
-                ):
-                    switch_venue(venue_name)
+st.caption(f"全24場一覧（現在：{selected_venue}）")
+for row_start in range(0, len(VENUES), 6):
+    btn_cols = st.columns(6)
+    for idx, venue_name in enumerate(VENUES[row_start : row_start + 6]):
+        with btn_cols[idx]:
+            is_active = venue_name == selected_venue
+            if st.button(
+                venue_name,
+                key=f"venue_btn_{venue_name}",
+                type="primary" if is_active else "secondary",
+                use_container_width=True,
+            ):
+                switch_venue(venue_name)
 
 selected_venue = st.session_state["selected_venue"]
 past_df = load_past_df(selected_venue, guest_id=active_gid)
@@ -1434,7 +1455,7 @@ race_date = str(st.session_state.get("race_date", default_today))
 
 page_mode = st.radio(
     "表示ページ",
-    options=["🎯 予想・入力", "📊 成績・グラフ", "☁️ データ・保存"],
+    options=PAGE_OPTIONS,
     horizontal=True,
     key="active_page",
     label_visibility="collapsed",
@@ -1467,7 +1488,7 @@ if page_mode == "🎯 予想・入力":
                 f"{r_num}R{badges}",
                 key=f"pick_race_{r_num}",
                 type="primary" if is_current else "secondary",
-                width="stretch",
+                use_container_width=True,
             ):
                 _set_target_race(r_num)
                 st.rerun()
@@ -1509,7 +1530,7 @@ if page_mode == "🎯 予想・入力":
         p_items = [("全A1", "A1"), ("全A2", "A2"), ("全B1", "B1"), ("クリア", "")]
         for idx, (lbl, val) in enumerate(p_items):
             with p_cols[idx]:
-                if st.button(lbl, key=f"light_preset_{selected_venue}_{idx}", width="stretch"):
+                if st.button(lbl, key=f"light_preset_{selected_venue}_{idx}", use_container_width=True):
                     st.session_state["_pending_preset_rank"] = val
                     st.rerun()
 
@@ -1569,35 +1590,41 @@ if page_mode == "🎯 予想・入力":
         )
 
         me_changed = False
+
+        # ① 1〜6号艇のモーター番号をまとめて入力
+        st.markdown("##### モーター番号（1〜6号艇）")
+        m_cols = st.columns(6)
         for boat_no in range(1, 7):
-            c_no, c_ex = st.columns([1, 1.2])
             mn_key = motor_num_key(selected_venue, target_race_no, boat_no)
-            ex_key = exhibit_pick_key(selected_venue, target_race_no, boat_no)
-
             cur_m_cached = str(m_cache[target_race_no].get(boat_no, "")).strip()
-            cur_e_cached = str(e_cache[target_race_no].get(boat_no, "")).strip()
-
             if mn_key not in st.session_state:
                 st.session_state[mn_key] = cur_m_cached
-            if ex_key not in st.session_state:
-                st.session_state[ex_key] = cur_e_cached
 
-            with c_no:
+            with m_cols[boat_no - 1]:
                 no_val = st.text_input(
-                    f"{boat_no}号艇 モーター番号",
+                    f"{boat_no}号艇",
                     key=mn_key,
                     placeholder="例: 24",
                 ).strip()
-            with c_ex:
-                ex_val = st.text_input(
-                    f"{boat_no}号艇 展示タイム(秒)",
-                    key=ex_key,
-                    placeholder="例: 6.72",
-                ).strip()
-
             if no_val != cur_m_cached:
                 m_cache[target_race_no][boat_no] = no_val
                 me_changed = True
+
+        # ② 1〜6号艇の展示タイムをまとめて入力
+        st.markdown("##### 展示タイム（1〜6号艇・秒）")
+        e_cols = st.columns(6)
+        for boat_no in range(1, 7):
+            ex_key = exhibit_pick_key(selected_venue, target_race_no, boat_no)
+            cur_e_cached = str(e_cache[target_race_no].get(boat_no, "")).strip()
+            if ex_key not in st.session_state:
+                st.session_state[ex_key] = cur_e_cached
+
+            with e_cols[boat_no - 1]:
+                ex_val = st.text_input(
+                    f"{boat_no}号艇",
+                    key=ex_key,
+                    placeholder="例: 6.72",
+                ).strip()
             if ex_val != cur_e_cached:
                 e_cache[target_race_no][boat_no] = ex_val
                 me_changed = True
@@ -1696,14 +1723,16 @@ if page_mode == "🎯 予想・入力":
         motor_ascending=motor_ascending,
     )
     if not hit_summary_df.empty:
-        st.dataframe(hit_summary_df, width="stretch", hide_index=True)
+        st.dataframe(hit_summary_df, use_container_width=True, hide_index=True)
     else:
         st.caption("r1〜r12 に着順結果を入力すると、入力済みレースの的中・不的中一覧が表示されます。")
+
+    render_bottom_page_switcher("predict")
 
 elif page_mode == "📊 成績・グラフ":
     stats_df, _ = compute_stats(past_df)
     st.subheader(f"📊 {selected_venue} 艇番別 過去成績集計＆グラフ（{len(past_df)}件）")
-    st.dataframe(stats_df, width="stretch", hide_index=True)
+    st.dataframe(stats_df, use_container_width=True, hide_index=True)
 
     if not stats_df.empty and int(stats_df["3連対数"].sum()) > 0:
         melted_df = stats_df.melt(
@@ -1742,6 +1771,8 @@ elif page_mode == "📊 成績・グラフ":
             st.altair_chart(chart_rate3, use_container_width=True)
     else:
         st.info("過去データが蓄積されると、艇番別の着順グラフと3連率グラフが表示されます。")
+
+    render_bottom_page_switcher("stats")
 
 else:
     st.subheader(f"☁️ {selected_venue} ドラフト同期・過去データ管理")
@@ -1801,7 +1832,7 @@ else:
 
         btn_d1, btn_d2 = st.columns(2)
         with btn_d1:
-            if st.button("☁️ ドラフト保存", key="save_draft_btn", width="stretch"):
+            if st.button("☁️ ドラフト保存", key="save_draft_btn", use_container_width=True):
                 cur_d, cur_rk, cur_rc = _collect_current_inputs()
                 ok_d, msg_d = save_venue_draft(
                     venue=selected_venue,
@@ -1821,7 +1852,7 @@ else:
                 st.session_state["last_draft_sync_status"] = (ok_d, msg_d)
                 st.rerun()
         with btn_d2:
-            if st.button("🔄 最新ドラフト再読込", key="reload_draft_btn", width="stretch"):
+            if st.button("🔄 最新ドラフト再読込", key="reload_draft_btn", use_container_width=True):
                 ok_r, msg_r = reload_draft_from_github()
                 st.session_state["last_draft_sync_status"] = (ok_r, msg_r)
                 st.rerun()
@@ -1861,7 +1892,7 @@ else:
                 st.error(f"CSV読み込みエラー: {e}")
 
     with st.expander(f"現在の過去データ（{selected_venue}：{len(past_df)}件）を表示", expanded=False):
-        st.dataframe(past_df, width="stretch")
+        st.dataframe(past_df, use_container_width=True)
 
     st.divider()
     st.subheader("➕ 過去データに足し算（保存）")
@@ -1908,4 +1939,7 @@ else:
             st.success(f"{added_cnt}件を過去データに足し算し、ドラフトを空にしました。{msg}")
         else:
             st.error(f"{added_cnt}件を足し算しましたが、保存・同期で問題が起きました：{msg}")
+
+    render_bottom_page_switcher("data")
 # ==================== [3/3 END] ====================
+
