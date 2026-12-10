@@ -2155,7 +2155,7 @@
     },
     "宮島": {
       "date": "2026-12-10",
-      "bulk_ranks": "A1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1",
+      "bulk_ranks": "\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1",
       "races": {
         "r1": "",
         "r2": "",
