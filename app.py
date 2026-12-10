@@ -611,7 +611,7 @@ def predict_sanrentan(
     w_rank: float = 1.0,
     w_motor: float = 1.0,
     w_exhibit: float = 12.0,
-) -> Tuple[List[Dict[str, object]], List[Dict[str, object]]]:
+) -> Tuple[List[Dict[str, object]], List[Dict[str, object]], List[Dict[str, object]]]:
     score_map: Dict[str, float] = {}
     rate3_map: Dict[str, float] = {}
 
@@ -689,6 +689,13 @@ def predict_sanrentan(
                     race_ranks.get(b3, ""),
                 ]
                 b_cnt = sum(1 for rk in ranks_3 if rk in ("B1", "B2"))
+                a_cnt = sum(1 for rk in ranks_3 if rk in ("A1", "A2"))
+
+                # 中穴スコア：本命の次点帯で実力と妙味のバランスを評価
+                mid_bonus = max(0.0, 3.0 - abs(past_hits - 1) * 1.0) + (a_cnt * 0.6) + (b_cnt * 0.5)
+                mid_score = round(prob_score * 0.8 + mid_bonus, 2)
+
+                # 大穴スコア：過去出現が少なくB級が絡む高配当狙いを評価
                 hole_bonus = max(0.0, 5.0 - past_hits * 1.5) + b_cnt * 1.2
                 hole_score = round(prob_score * 0.55 + hole_bonus, 2)
 
@@ -707,6 +714,7 @@ def predict_sanrentan(
                     "3連単": combo,
                     "ランク": rank_label,
                     "本命スコア": fav_score,
+                    "中穴スコア": mid_score,
                     "穴スコア": hole_score,
                     "平均3連率(%)": avg_rate3,
                 })
@@ -719,10 +727,24 @@ def predict_sanrentan(
             "ランク": item["ランク"],
             "平均3連率(%)": item["平均3連率(%)"],
         }
-        for i, item in enumerate(fav_sorted[:5])
+        for i, item in enumerate(fav_sorted[:3])
     ]
 
-    hole_pool = fav_sorted[5:24]
+    mid_pool = fav_sorted[3:12]
+    mid_sorted = sorted(mid_pool, key=lambda x: x["中穴スコア"], reverse=True)
+    mid_picked = mid_sorted[:3]
+    mid_combos = {item["3連単"] for item in mid_picked}
+    mid_horses = [
+        {
+            "候補": i + 1,
+            "3連単": item["3連単"],
+            "ランク": item["ランク"],
+            "平均3連率(%)": item["平均3連率(%)"],
+        }
+        for i, item in enumerate(mid_picked)
+    ]
+
+    hole_pool = [item for item in fav_sorted[3:28] if item["3連単"] not in mid_combos]
     hole_sorted = sorted(hole_pool, key=lambda x: x["穴スコア"], reverse=True)
     dark_horses = [
         {
@@ -733,12 +755,13 @@ def predict_sanrentan(
         }
         for i, item in enumerate(hole_sorted[:3])
     ]
-    return favorites, dark_horses
+    return favorites, mid_horses, dark_horses
 
 
 def judge_race_hit(
     actual_raw: str,
     favorites: List[Dict[str, object]],
+    mid_horses: List[Dict[str, object]],
     dark_horses: List[Dict[str, object]],
 ) -> Dict[str, object]:
     actual_combo = normalize_sanrentan(actual_raw)
@@ -747,8 +770,10 @@ def judge_race_hit(
             "status": "pending",
             "actual": "",
             "fav_exact": [],
+            "mid_exact": [],
             "hole_exact": [],
             "fav_trio": [],
+            "mid_trio": [],
             "hole_trio": [],
         }
 
@@ -757,6 +782,11 @@ def judge_race_hit(
     fav_exact = [
         str(row["3連単"])
         for row in favorites
+        if str(row.get("3連単", "")) == actual_combo
+    ]
+    mid_exact = [
+        str(row["3連単"])
+        for row in mid_horses
         if str(row.get("3連単", "")) == actual_combo
     ]
     hole_exact = [
@@ -771,6 +801,12 @@ def judge_race_hit(
         if str(row.get("3連単", "")) != actual_combo
         and set(str(row.get("3連単", "")).split("-")) == actual_set
     ]
+    mid_trio = [
+        str(row["3連単"])
+        for row in mid_horses
+        if str(row.get("3連単", "")) != actual_combo
+        and set(str(row.get("3連単", "")).split("-")) == actual_set
+    ]
     hole_trio = [
         str(row["3連単"])
         for row in dark_horses
@@ -782,8 +818,10 @@ def judge_race_hit(
         "status": "judged",
         "actual": actual_combo,
         "fav_exact": fav_exact,
+        "mid_exact": mid_exact,
         "hole_exact": hole_exact,
         "fav_trio": fav_trio,
+        "mid_trio": mid_trio,
         "hole_trio": hole_trio,
     }
 
@@ -817,7 +855,7 @@ def build_hit_summary_df(
             continue
 
         r_no = r_idx + 1
-        fav_r, hole_r = predict_sanrentan(
+        fav_r, mid_r, hole_r = predict_sanrentan(
             stats_df=stats_df,
             combo_cnt=combo_cnt,
             race_inputs=race_inputs,
@@ -827,24 +865,30 @@ def build_hit_summary_df(
             race_exhibits=_get_race_exhibits_dict(venue, r_no),
             motor_ascending=motor_ascending,
         )
-        hit = judge_race_hit(norm_actual, fav_r, hole_r)
+        hit = judge_race_hit(norm_actual, fav_r, mid_r, hole_r)
 
         fav_ex = hit["fav_exact"]  # type: ignore[assignment]
+        mid_ex = hit["mid_exact"]  # type: ignore[assignment]
         hole_ex = hit["hole_exact"]  # type: ignore[assignment]
         fav_tr = hit["fav_trio"]  # type: ignore[assignment]
+        mid_tr = hit["mid_trio"]  # type: ignore[assignment]
         hole_tr = hit["hole_trio"]  # type: ignore[assignment]
 
-        if fav_ex or hole_ex:
+        if fav_ex or mid_ex or hole_ex:
             tags = []
             if fav_ex:
                 tags.append(f"本命({', '.join(fav_ex)})")
+            if mid_ex:
+                tags.append(f"中穴({', '.join(mid_ex)})")
             if hole_ex:
                 tags.append(f"大穴({', '.join(hole_ex)})")
             verdict = "🎉 3連単的中：" + " / ".join(tags)
-        elif fav_tr or hole_tr:
+        elif fav_tr or mid_tr or hole_tr:
             trio_tags = []
             if fav_tr:
                 trio_tags.append(f"本命({', '.join(fav_tr)})")
+            if mid_tr:
+                trio_tags.append(f"中穴({', '.join(mid_tr)})")
             if hole_tr:
                 trio_tags.append(f"大穴({', '.join(hole_tr)})")
             verdict = "✨ 同3艇あり：" + " / ".join(trio_tags)
@@ -1418,11 +1462,11 @@ elif is_guest_mode():
 
 selected_venue = st.session_state["selected_venue"]
 
-# 全24場を折りたたまずに常時ボタン一覧表示（6列×4段）
+# 全24場をスマホ向け3列×8段で常時ボタン表示（折りたたみなし）
 st.caption(f"🏟️ 開催場選択（現在：{selected_venue}）")
-for row_start in range(0, len(VENUES), 6):
-    btn_cols = st.columns(6)
-    for idx, venue_name in enumerate(VENUES[row_start : row_start + 6]):
+for row_start in range(0, len(VENUES), 3):
+    btn_cols = st.columns(3)
+    for idx, venue_name in enumerate(VENUES[row_start : row_start + 3]):
         with btn_cols[idx]:
             is_active = venue_name == selected_venue
             if st.button(
@@ -1645,7 +1689,7 @@ if page_mode == "🎯 予想・入力":
 
     stats_df, combo_cnt = compute_stats(past_df)
 
-    favorites, dark_horses = predict_sanrentan(
+    favorites, mid_horses, dark_horses = predict_sanrentan(
         stats_df=stats_df,
         combo_cnt=combo_cnt,
         race_inputs=race_inputs,
@@ -1656,24 +1700,31 @@ if page_mode == "🎯 予想・入力":
         motor_ascending=motor_ascending,
     )
 
-    st.subheader(f"🔎 予想結果：{target_race_no}R")
-    col_p1, col_p2 = st.columns(2)
+    st.subheader(f"🔎 予想結果：{target_race_no}R（本命3点・中穴3点・大穴3点）")
+    col_p1, col_p2, col_p3 = st.columns(3)
     with col_p1:
-        st.markdown(f"#### 🎯 本命候補（上位5件・{target_race_no}R）")
+        st.markdown(f"#### 🎯 本命3点（{target_race_no}R）")
         if favorites:
             st.table(pd.DataFrame(favorites))
         else:
             st.info("過去データを追加すると予想候補が表示されます。")
 
     with col_p2:
-        st.markdown(f"#### 💥 大穴候補（上位3件・{target_race_no}R）")
+        st.markdown(f"#### ⚡ 中穴3点（{target_race_no}R）")
+        if mid_horses:
+            st.table(pd.DataFrame(mid_horses))
+        else:
+            st.info("データが蓄積されると中穴候補が表示されます。")
+
+    with col_p3:
+        st.markdown(f"#### 💥 大穴3点（{target_race_no}R）")
         if dark_horses:
             st.table(pd.DataFrame(dark_horses))
         else:
             st.info("データが蓄積されると大穴候補が表示されます。")
 
     current_race_raw = race_inputs[target_race_idx] if 0 <= target_race_idx < len(race_inputs) else ""
-    hit_info = judge_race_hit(current_race_raw, favorites, dark_horses)
+    hit_info = judge_race_hit(current_race_raw, favorites, mid_horses, dark_horses)
 
     st.markdown(f"#### 🎯 的中判定（{target_race_no}R）")
     if hit_info["status"] == "pending":
@@ -1681,26 +1732,32 @@ if page_mode == "🎯 予想・入力":
     else:
         actual_str = str(hit_info["actual"])
         fav_ex = hit_info["fav_exact"]  # type: ignore[assignment]
+        mid_ex = hit_info["mid_exact"]  # type: ignore[assignment]
         hole_ex = hit_info["hole_exact"]  # type: ignore[assignment]
         fav_tr = hit_info["fav_trio"]  # type: ignore[assignment]
+        mid_tr = hit_info["mid_trio"]  # type: ignore[assignment]
         hole_tr = hit_info["hole_trio"]  # type: ignore[assignment]
 
-        if fav_ex or hole_ex:
+        if fav_ex or mid_ex or hole_ex:
             hits_msg = []
             if fav_ex:
                 hits_msg.append(f"本命候補で3連単的中（{', '.join(fav_ex)}）")
+            if mid_ex:
+                hits_msg.append(f"中穴候補で3連単的中（{', '.join(mid_ex)}）")
             if hole_ex:
                 hits_msg.append(f"大穴候補で3連単的中（{', '.join(hole_ex)}）")
             st.success(f"🎉 **{target_race_no}R 結果：{actual_str}** → " + " / ".join(hits_msg))
-        elif fav_tr or hole_tr:
+        elif fav_tr or mid_tr or hole_tr:
             trio_msg = []
             if fav_tr:
                 trio_msg.append(f"本命候補に同3艇あり（{', '.join(fav_tr)}）")
+            if mid_tr:
+                trio_msg.append(f"中穴候補に同3艇あり（{', '.join(mid_tr)}）")
             if hole_tr:
                 trio_msg.append(f"大穴候補に同3艇あり（{', '.join(hole_tr)}）")
             st.info(f"✨ **{target_race_no}R 結果：{actual_str}** → 3連単は不的中ですが、" + " / ".join(trio_msg))
         else:
-            st.warning(f"❌ **{target_race_no}R 結果：{actual_str}** → 今回の本命・大穴候補には該当なし（不的中）")
+            st.warning(f"❌ **{target_race_no}R 結果：{actual_str}** → 今回の本命・中穴・大穴候補には該当なし（不的中）")
 
     st.markdown("#### 📋 1R〜12R 的中・不的中一覧（結果入力済み）")
     hit_summary_df = build_hit_summary_df(
