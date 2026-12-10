@@ -1009,10 +1009,10 @@ def predict_sanrentan(
     w_first: float = 3.5,
     w_second: float = 2.0,
     w_third: float = 1.0,
-    w_combo: float = 2.5,
-    w_rank: float = 1.0,
-    w_motor: float = 1.0,
-    w_exhibit: float = 12.0,
+    w_combo: float = 1.2,
+    w_rank: float = 1.1,
+    w_motor: float = 1.2,
+    w_exhibit: float = 24.0,
 ) -> Tuple[List[Dict[str, object]], List[Dict[str, object]], List[Dict[str, object]]]:
     score_map: Dict[str, float] = {}
     rate3_map: Dict[str, float] = {}
@@ -1032,9 +1032,9 @@ def predict_sanrentan(
         c = normalize_sanrentan(raw)
         if c:
             b1, b2, b3 = c.split("-")
-            score_map[b1] = score_map.get(b1, 1.0) + 1.5
-            score_map[b2] = score_map.get(b2, 1.0) + 1.0
-            score_map[b3] = score_map.get(b3, 1.0) + 0.5
+            score_map[b1] = score_map.get(b1, 1.0) + 1.2
+            score_map[b2] = score_map.get(b2, 1.0) + 0.8
+            score_map[b3] = score_map.get(b3, 1.0) + 0.4
 
     race_ranks = get_race_rank_map(parsed_race_ranks or [], target_race_idx)
     for boat_str, rank_code in race_ranks.items():
@@ -1060,7 +1060,7 @@ def predict_sanrentan(
             for boat_str, e_val in race_exhibits.items():
                 if e_val is not None and 6.0 <= e_val <= 7.5:
                     gap = max(0.0, e_val - best_ex)
-                    ex_bonus = max(0.0, 0.15 - gap) * w_exhibit
+                    ex_bonus = max(0.0, 0.25 - gap) * w_exhibit
                     score_map[boat_str] = max(0.2, score_map.get(boat_str, 1.0) + ex_bonus)
 
     ranked_boats = sorted(score_map.items(), key=lambda x: x[1], reverse=True)
@@ -1092,12 +1092,22 @@ def predict_sanrentan(
                 ]
                 b_cnt = sum(1 for rk in ranks_3 if rk in ("B1", "B2"))
                 a_cnt = sum(1 for rk in ranks_3 if rk in ("A1", "A2"))
+                outer_cnt = sum(1 for b_x in (b1, b2, b3) if b_x in ("4", "5", "6"))
 
-                mid_bonus = max(0.0, 3.0 - abs(past_hits - 1) * 1.0) + (a_cnt * 0.6) + (b_cnt * 0.5)
-                mid_score = round(prob_score * 0.8 + mid_bonus, 2)
+                mid_bonus = (
+                    max(0.0, 3.0 - abs(past_hits - 1) * 1.0)
+                    + (a_cnt * 0.5)
+                    + (b_cnt * 0.7)
+                    + (outer_cnt * 0.5)
+                )
+                mid_score = round(prob_score * 0.7 + mid_bonus, 2)
 
-                hole_bonus = max(0.0, 5.0 - past_hits * 1.5) + b_cnt * 1.2
-                hole_score = round(prob_score * 0.55 + hole_bonus, 2)
+                hole_bonus = (
+                    max(0.0, 6.5 - past_hits * 1.8)
+                    + b_cnt * 1.6
+                    + outer_cnt * 1.4
+                )
+                hole_score = round(prob_score * 0.4 + hole_bonus, 2)
 
                 avg_rate3 = round(
                     (
@@ -1120,6 +1130,8 @@ def predict_sanrentan(
                 })
 
     fav_sorted = sorted(candidates, key=lambda x: x["本命スコア"], reverse=True)
+    fav_picked = fav_sorted[:3]
+    fav_combos = {item["3連単"] for item in fav_picked}
     favorites = [
         {
             "順位": i + 1,
@@ -1127,10 +1139,10 @@ def predict_sanrentan(
             "ランク": item["ランク"],
             "平均3連率(%)": item["平均3連率(%)"],
         }
-        for i, item in enumerate(fav_sorted[:3])
+        for i, item in enumerate(fav_picked)
     ]
 
-    mid_pool = fav_sorted[3:12]
+    mid_pool = [item for item in fav_sorted[3:24] if item["3連単"] not in fav_combos]
     mid_sorted = sorted(mid_pool, key=lambda x: x["中穴スコア"], reverse=True)
     mid_picked = mid_sorted[:3]
     mid_combos = {item["3連単"] for item in mid_picked}
@@ -1144,7 +1156,10 @@ def predict_sanrentan(
         for i, item in enumerate(mid_picked)
     ]
 
-    hole_pool = [item for item in fav_sorted[3:28] if item["3連単"] not in mid_combos]
+    hole_pool = [
+        item for item in fav_sorted[3:60]
+        if item["3連単"] not in fav_combos and item["3連単"] not in mid_combos
+    ]
     hole_sorted = sorted(hole_pool, key=lambda x: x["穴スコア"], reverse=True)
     dark_horses = [
         {
@@ -1800,6 +1815,7 @@ if "_pending_page_switch" in st.session_state:
     if pending_p in PAGE_OPTIONS:
         st.session_state["active_page"] = pending_p
 # ==================== [3/4 END] ====================
+
 
 
 # ==================== [4/4 START] ====================
