@@ -691,11 +691,9 @@ def predict_sanrentan(
                 b_cnt = sum(1 for rk in ranks_3 if rk in ("B1", "B2"))
                 a_cnt = sum(1 for rk in ranks_3 if rk in ("A1", "A2"))
 
-                # 中穴スコア：本命の次点帯で実力と妙味のバランスを評価
                 mid_bonus = max(0.0, 3.0 - abs(past_hits - 1) * 1.0) + (a_cnt * 0.6) + (b_cnt * 0.5)
                 mid_score = round(prob_score * 0.8 + mid_bonus, 2)
 
-                # 大穴スコア：過去出現が少なくB級が絡む高配当狙いを評価
                 hole_bonus = max(0.0, 5.0 - past_hits * 1.5) + b_cnt * 1.2
                 hole_score = round(prob_score * 0.55 + hole_bonus, 2)
 
@@ -932,9 +930,9 @@ st.markdown(
     }
     div[data-testid="stHorizontalBlock"] button[kind="secondary"],
     div[data-testid="stHorizontalBlock"] button[kind="primary"] {
-        padding-left: 2px !important;
-        padding-right: 2px !important;
-        font-size: 0.78rem !important;
+        padding-left: 4px !important;
+        padding-right: 4px !important;
+        font-size: 0.82rem !important;
     }
     </style>
     """,
@@ -1496,10 +1494,10 @@ st.divider()
 
 if page_mode == "🎯 予想・入力":
     st.caption("対象レース選択（1R〜12R ／ ✅:ランク済 🏁:結果済）")
-    # スマホ向け2段6列（1R〜6R / 7R〜12R）
-    for r_row_start in (1, 7):
-        race_btn_cols = st.columns(6)
-        for offset in range(6):
+    # スマホ向け2列×6段（1〜2R / 3〜4R / 5〜6R / 7〜8R / 9〜10R / 11〜12R）
+    for r_row_start in range(1, 13, 2):
+        race_btn_cols = st.columns(2)
+        for offset in range(2):
             r_num = r_row_start + offset
             with race_btn_cols[offset]:
                 is_current = st.session_state["target_race_no"] == r_num
@@ -1587,7 +1585,6 @@ if page_mode == "🎯 予想・入力":
                     c_init if c_init in RANK_CHOICES else ""
                 )
 
-        # スマホ向け2段3列（上段：1〜3号艇、下段：4〜6号艇）
         lower_changed = False
         for boat_row in ((1, 2, 3), (4, 5, 6)):
             l_cols = st.columns(3)
@@ -1625,10 +1622,10 @@ if page_mode == "🎯 予想・入力":
 
         me_changed = False
 
-        # ① モーター番号（1〜6号艇）をスマホ向け2段3列で入力
+        # ① モーター番号（1〜6号艇）をスマホ向け2列×3段で入力
         st.markdown("##### モーター番号（1〜6号艇）")
-        for boat_row in ((1, 2, 3), (4, 5, 6)):
-            m_cols = st.columns(3)
+        for boat_row in ((1, 2), (3, 4), (5, 6)):
+            m_cols = st.columns(2)
             for col_idx, boat_no in enumerate(boat_row):
                 mn_key = motor_num_key(selected_venue, target_race_no, boat_no)
                 cur_m_cached = str(m_cache[target_race_no].get(boat_no, "")).strip()
@@ -1645,10 +1642,10 @@ if page_mode == "🎯 予想・入力":
                     m_cache[target_race_no][boat_no] = no_val
                     me_changed = True
 
-        # ② 展示タイム（1〜6号艇）をスマホ向け2段3列で入力
+        # ② 展示タイム（1〜6号艇）をスマホ向け2列×3段で入力
         st.markdown("##### 展示タイム（1〜6号艇・秒）")
-        for boat_row in ((1, 2, 3), (4, 5, 6)):
-            e_cols = st.columns(3)
+        for boat_row in ((1, 2), (3, 4), (5, 6)):
+            e_cols = st.columns(2)
             for col_idx, boat_no in enumerate(boat_row):
                 ex_key = exhibit_pick_key(selected_venue, target_race_no, boat_no)
                 cur_e_cached = str(e_cache[target_race_no].get(boat_no, "")).strip()
@@ -1676,10 +1673,10 @@ if page_mode == "🎯 予想・入力":
 
     st.subheader("📝 レース結果入力（r1〜r12）")
     res_cache = _ensure_race_results_cache(selected_venue)
-    # スマホ向け3列×4段（1〜3R / 4〜6R / 7〜9R / 10〜12R）
-    for r_start in (0, 3, 6, 9):
-        r_cols = st.columns(3)
-        for offset in range(3):
+    # スマホ向け2列×6段（R1&R2 / R3&R4 ... R11&R12）
+    for r_start in range(0, 12, 2):
+        r_cols = st.columns(2)
+        for offset in range(2):
             idx = r_start + offset
             with r_cols[offset]:
                 ph = "例: 1-2-3" if idx < 6 else "例: 2-4-1"
