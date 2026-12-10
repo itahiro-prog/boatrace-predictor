@@ -3,6 +3,7 @@ import base64
 import json
 import os
 import re
+import time
 from io import StringIO
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -536,6 +537,64 @@ def fetch_and_apply_official_race(
         return False, f"{venue} {safe_r}R のページは取得しましたが、反映できる項目が見つかりませんでした（未開催・データ未公開の可能性）。"
 
     return True, f"{venue} {safe_r}R（{race_date}）の公式データを反映しました：{' / '.join(updated_parts)}"
+
+
+def fetch_and_apply_official_races_bulk(
+    venue: str,
+    race_date: str,
+    race_nos: Optional[List[int]] = None,
+    guest_id: Optional[str] = None,
+    push_github: bool = False,
+    progress_callback=None,
+) -> Tuple[bool, str, List[str]]:
+    target_races = race_nos if race_nos else list(range(1, 13))
+    total = len(target_races)
+    summaries: List[str] = []
+    success_count = 0
+
+    for idx, r_no in enumerate(target_races):
+        safe_r = max(1, min(12, int(r_no)))
+        if progress_callback:
+            progress_callback(idx, total, f"{venue} {safe_r}R を取得中...")
+
+        ok_r, _ = fetch_and_apply_official_race(
+            venue=venue,
+            race_date=race_date,
+            race_no=safe_r,
+            guest_id=guest_id,
+            push_github=False,
+        )
+        if ok_r:
+            success_count += 1
+            summaries.append(f"{safe_r}R: 取得済")
+        else:
+            summaries.append(f"{safe_r}R: 未公開/対象外")
+
+        if idx < total - 1:
+            time.sleep(0.2)
+
+    cur_target_r = int(st.session_state.get("target_race_no", 1))
+    _sync_race_keys_from_cache(venue, cur_target_r)
+
+    if push_github and success_count > 0:
+        sync_all_draft_and_meta_to_github(
+            venue=venue,
+            race_date=race_date,
+            target_race_no=cur_target_r,
+            push_github=True,
+            guest_id=guest_id,
+        )
+        cur_past = load_past_df(venue, guest_id=guest_id)
+        if not cur_past.empty:
+            sync_csv_to_github(venue, cur_past, guest_id=guest_id)
+
+    if progress_callback:
+        progress_callback(total, total, "一括取得が完了しました。")
+
+    if success_count == 0:
+        return False, f"{venue}（{race_date}）の反映可能データが見つかりませんでした。", summaries
+
+    return True, f"{venue}（{race_date}）：{success_count}/{total} レース分の公式データを反映しました。", summaries
 
 
 def fetch_and_apply_official_result_only(
@@ -1966,9 +2025,36 @@ if page_mode == "🎯 予想・入力":
         st.session_state["last_official_fetch_msg"] = (ok_off, msg_off)
         st.rerun()
 
+    if st.button(
+        f"📥 {selected_venue}（{race_date}）の 1R〜12R をまとめて公式取得",
+        key=f"fetch_official_bulk_btn_{selected_venue}",
+        use_container_width=True,
+    ):
+        prog_bar = st.progress(0.0, text="1R〜12R の公式データを取得中...")
+
+        def _on_prog(cur_i: int, tot_i: int, status_txt: str) -> None:
+            ratio = min(1.0, max(0.0, (cur_i + 1) / max(1, tot_i)))
+            prog_bar.progress(ratio, text=status_txt)
+
+        ok_bulk, msg_bulk, detail_list = fetch_and_apply_official_races_bulk(
+            venue=selected_venue,
+            race_date=race_date,
+            race_nos=list(range(1, 13)),
+            guest_id=active_gid,
+            push_github=is_auto_github_push_enabled(),
+            progress_callback=_on_prog,
+        )
+        st.session_state["last_official_fetch_msg"] = (ok_bulk, msg_bulk)
+        st.session_state["last_official_bulk_details"] = detail_list
+        st.rerun()
+
     if "last_official_fetch_msg" in st.session_state:
         ok_f, msg_f = st.session_state["last_official_fetch_msg"]
         (st.success if ok_f else st.warning)(msg_f)
+
+    if "last_official_bulk_details" in st.session_state and st.session_state["last_official_bulk_details"]:
+        with st.expander("📋 1R〜12R 一括取得の結果内訳", expanded=False):
+            st.write(" / ".join(st.session_state["last_official_bulk_details"]))
 
     st.subheader(f"🏅 選手ランク選択（{target_race_no}R・1〜6号艇）")
     upper_changed = False
@@ -2629,4 +2715,3 @@ else:
 
     render_bottom_page_switcher("data")
 # ==================== [4/4 END] ====================
-
