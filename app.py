@@ -334,35 +334,29 @@ def _extract_6_boat_tbodies(html_text: str) -> List[object]:
     boat_tbodies: Dict[int, object] = {}
 
     for tb in soup.select("div.table1 table tbody"):
-        tds = tb.find_all("td")
-        if not tds:
+        trs = tb.find_all("tr")
+        if len(trs) < 2:
             continue
-        first_cell_txt = tds[0].get_text(" ", strip=True)
-        m_b = re.match(r"^([1-6])$", first_cell_txt)
-        if m_b:
-            b_no = int(m_b.group(1))
-            if b_no not in boat_tbodies:
-                boat_tbodies[b_no] = tb
-            continue
-
-        for td in tds[:3]:
-            cls_str = " ".join(td.get("class", []))
-            txt = td.get_text(" ", strip=True)
-            if ("is-boatColor" in cls_str or "is-fs" in cls_str) and re.fullmatch(r"[1-6]", txt):
-                b_no = int(txt)
-                if b_no not in boat_tbodies:
-                    boat_tbodies[b_no] = tb
+        first_tr_tds = trs[0].find_all("td")
+        found_boat: Optional[int] = None
+        for td in first_tr_tds[:2]:
+            txt = td.get_text(strip=True)
+            if txt in {"1", "2", "3", "4", "5", "6"}:
+                found_boat = int(txt)
                 break
+
+        if found_boat is not None and found_boat not in boat_tbodies:
+            boat_tbodies[found_boat] = tb
 
     if len(boat_tbodies) == 6:
         return [boat_tbodies[b] for b in range(1, 7)]
 
-    fallback = [
+    candidates = [
         tb for tb in soup.select("div.table1 table tbody")
-        if len(tb.find_all("td")) >= 6
+        if len(tb.find_all("tr")) >= 2 and len(tb.find_all("td")) >= 8
     ]
-    if len(fallback) >= 6:
-        return fallback[:6]
+    if len(candidates) >= 6:
+        return candidates[:6]
 
     return soup.find_all("tbody")[:6]
 
@@ -386,14 +380,22 @@ def parse_racelist_ranks_and_motors(html_text: str) -> Tuple[Dict[int, str], Dic
         after_rank = re.split(r"\b(?:A1|A2|B1|B2)\b", text_block, maxsplit=1)
         tail = after_rank[1] if len(after_rank) > 1 else text_block
 
-        m_wt = re.search(r"\b\d{2}\.\d\s*(?:kg)?\s+([1-9][0-9]{0,2})\b", tail, flags=re.IGNORECASE)
-        if m_wt:
-            motors[boat_no] = m_wt.group(1)
+        m_rate_before = re.search(r"\b([1-9][0-9]{0,2})\s+\d{1,3}\.\d{1,2}\s*%", tail)
+        if m_rate_before:
+            motors[boat_no] = m_rate_before.group(1)
             continue
 
-        m_pair = re.findall(r"\b([1-9][0-9]{0,2})\s+\d{1,3}\.\d{1,2}\s*%", tail)
-        if m_pair:
-            motors[boat_no] = m_pair[0]
+        m_wt_after = re.search(r"\b\d{2}\.\d\s*(?:kg)?\s+([1-9][0-9]{0,2})\b", tail, flags=re.IGNORECASE)
+        if m_wt_after:
+            motors[boat_no] = m_wt_after.group(1)
+            continue
+
+        for td in tb.find_all("td"):
+            c_txt = td.get_text(" ", strip=True)
+            m_cell = re.match(r"^([1-9][0-9]{0,2})\s+\d{1,3}\.\d{1,2}", c_txt)
+            if m_cell:
+                motors[boat_no] = m_cell.group(1)
+                break
 
     return ranks, motors
 
@@ -575,6 +577,7 @@ def fetch_and_apply_official_result_only(
     detail = msg_auto or f"{safe_r}R（{sanrentan_val}）を反映しました。"
     return ok_auto, f"公式結果（{sanrentan_val}）を取得して反映しました。{detail}"
 # ==================== [1/3 END] ====================
+
 
 # ==================== [2/3 START] ====================
 def _empty_12x6_map() -> Dict[str, Dict[str, str]]:
