@@ -1,6 +1,6 @@
 {
   "last_venue": "多摩川",
-  "last_race_date": "2026-12-09",
+  "last_race_date": "2026-12-10",
   "last_target_race_no": 1,
   "venues": {
     "常滑": {
@@ -434,7 +434,7 @@
       "motor_ascending": true
     },
     "多摩川": {
-      "date": "2026-12-09",
+      "date": "2026-12-10",
       "bulk_ranks": "B1 B1 B1 B1 A2 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1\nB1 B1 B1 B1 B1 B1",
       "races": {
         "r1": "",
