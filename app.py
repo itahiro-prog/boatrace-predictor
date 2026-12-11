@@ -9,8 +9,7 @@ def _extract_motor2ren_from_html_and_block(
 ) -> str:
     """
     1艇分のテキスト/HTMLからモーター2連率（xx.xx）を特定する。
-    一桁台の勝率・ST・出走回数などを除外し、公式の
-    [全国2連率, 全国3連率, 当地2連率, 当地3連率, モータ2連率, モータ3連率, ボート2連率, ボート3連率]
+    公式の [全国2連率, 全国3連率, 当地2連率, 当地3連率, モータ2連率, モータ3連率, ボート2連率, ボート3連率]
     の並び順（index 4）を優先して取得する。
     """
     pct_matches = re.findall(r"(?<!\d)(\d{1,3}\.\d{2})\s*%", tail or text_block)
@@ -239,6 +238,11 @@ def render_venue_selectbox(ymd_dash: str, label: str = "🏟️ 開催場") -> s
     st.session_state["selected_venue"] = selected_venue
     st.session_state["venue"] = selected_venue
     return selected_venue
+
+import datetime
+from typing import Optional
+import streamlit as st
+
 
 def render_clean_fetch_and_summary(
     venue: str,
@@ -848,4 +852,4 @@ def summarize_hit_records(records: List[Dict[str, object]]) -> Dict[str, object]
         "hit_rate_pct": hit_rate,
         "by_category": by_category,
     }
-    
+
