@@ -446,51 +446,60 @@ def _extract_6_boat_tbodies(html_text: str) -> List[object]:
     return soup.find_all("tbody")[:6]
 
 
+def _detect_boat_no_from_element(el: object) -> Optional[int]:
+    """要素（tbody または tr）から艇番（1〜6）を判定する。"""
+    for target in [el] + list(el.find_all(["td", "th"], limit=6)):
+        classes = target.get("class") or []
+        for cls_name in classes:
+            m_cls = re.match(r"^is-boatColor([1-6])$", str(cls_name).strip())
+            if m_cls:
+                return int(m_cls.group(1))
+
+    trs = el.find_all("tr") if el.name == "tbody" else [el]
+    for tr in trs[:2]:
+        cells = tr.find_all(["td", "th"])[:4]
+        for idx_c, cell in enumerate(cells):
+            txt = re.sub(r"\s+", "", cell.get_text(" ", strip=True))
+            if txt in {"1", "2", "3", "4", "5", "6"} and idx_c <= 2:
+                return int(txt)
+
+    return None
+
+
 def _extract_boat_text_blocks(html_text: str) -> List[str]:
     """
     出走表・直前情報HTMLから1〜6号艇ごとのテキストブロックを抽出する。
-    1艇が複数 tbody または複数 tr に分かれている場合も艇番単位で結合する。
     """
     soup = BeautifulSoup(html_text, "html.parser")
     boat_texts: Dict[int, List[str]] = {b: [] for b in range(1, 7)}
 
     current_boat: Optional[int] = None
     for tb in soup.select("div.table1 table tbody, table tbody"):
-        trs = tb.find_all("tr")
-        found_boat: Optional[int] = None
-        for tr in trs[:2]:
-            for cell in tr.find_all(["td", "th"])[:3]:
-                txt = cell.get_text(" ", strip=True)
-                if txt in {"1", "2", "3", "4", "5", "6"}:
-                    found_boat = int(txt)
-                    break
-            if found_boat is not None:
-                break
-
+        found_boat = _detect_boat_no_from_element(tb)
         if found_boat is not None:
             current_boat = found_boat
 
         tb_text = re.sub(r"\s+", " ", tb.get_text(" ", strip=True))
-        if current_boat is not None and tb_text:
-            if tb_text not in boat_texts[current_boat]:
-                boat_texts[current_boat].append(tb_text)
+        if current_boat is not None and tb_text and tb_text not in boat_texts[current_boat]:
+            boat_texts[current_boat].append(tb_text)
 
-    if any(len(boat_texts[b]) > 0 for b in range(1, 7)):
+    if sum(1 for b in range(1, 7) if boat_texts[b]) >= 4:
         return [" / ".join(boat_texts[b]) for b in range(1, 7)]
 
+    boat_texts_tr: Dict[int, List[str]] = {b: [] for b in range(1, 7)}
     current_boat = None
     for tr in soup.select("div.table1 table tr, table tr"):
+        found_boat = _detect_boat_no_from_element(tr)
+        if found_boat is not None:
+            current_boat = found_boat
+
         cells = [re.sub(r"\s+", " ", c.get_text(" ", strip=True)) for c in tr.find_all(["td", "th"])]
-        if not cells:
-            continue
-        for c in cells[:2]:
-            if c in {"1", "2", "3", "4", "5", "6"}:
-                current_boat = int(c)
-                break
-        if current_boat is not None:
-            row_str = " | ".join(cells)
-            if row_str not in boat_texts[current_boat]:
-                boat_texts[current_boat].append(row_str)
+        row_str = " | ".join([c for c in cells if c])
+        if current_boat is not None and row_str and row_str not in boat_texts_tr[current_boat]:
+            boat_texts_tr[current_boat].append(row_str)
+
+    if any(len(boat_texts_tr[b]) > 0 for b in range(1, 7)):
+        return [" / ".join(boat_texts_tr[b]) for b in range(1, 7)]
 
     if any(len(boat_texts[b]) > 0 for b in range(1, 7)):
         return [" / ".join(boat_texts[b]) for b in range(1, 7)]
