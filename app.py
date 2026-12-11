@@ -2330,16 +2330,12 @@ if page_mode == "🎯 予想・入力":
     except Exception:
         prev_pred_date_obj = pd.to_datetime(default_today).date()
 
-    picked_date_obj = st.date_input(
-        "📅 対象日",
-        value=prev_pred_date_obj,
-        key=f"predict_race_date_picker_{selected_venue}",
-    )
+    
 
-    if isinstance(picked_date_obj, (list, tuple)):
-        picked_date_obj = picked_date_obj[0] if picked_date_obj else prev_pred_date_obj
+    if isinstance(selected_date, (list, tuple)):
+        selected_date = selected_date[0] if selected_date else prev_pred_date_obj
 
-    picked_date_str = pd.Timestamp(picked_date_obj).strftime("%Y-%m-%d")
+    picked_date_str = pd.Timestamp(selected_date).strftime("%Y-%m-%d")
     if picked_date_str != prev_pred_date_str:
         st.session_state["race_date"] = picked_date_str
         race_date = picked_date_str
