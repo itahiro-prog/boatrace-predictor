@@ -418,37 +418,75 @@ def _extract_6_boat_tbodies(html_text: str) -> List[object]:
     soup = BeautifulSoup(html_text, "html.parser")
     boat_tbodies: Dict[int, object] = {}
 
-    selectors = [
-        "div.table1 table tbody",
-        "table.is-w748 tbody",
-        "table tbody",
+    for tb in soup.select("div.table1 table tbody"):
+        trs = tb.find_all("tr")
+        if len(trs) < 2:
+            continue
+        first_tr_tds = trs[0].find_all("td")
+        found_boat: Optional[int] = None
+        for td in first_tr_tds[:2]:
+            txt = td.get_text(strip=True)
+            if txt in {"1", "2", "3", "4", "5", "6"}:
+                found_boat = int(txt)
+                break
+
+        if found_boat is not None and found_boat not in boat_tbodies:
+            boat_tbodies[found_boat] = tb
+
+    if len(boat_tbodies) == 6:
+        return [boat_tbodies[b] for b in range(1, 7)]
+
+    candidates = [
+        tb for tb in soup.select("div.table1 table tbody")
+        if len(tb.find_all("tr")) >= 2 and len(tb.find_all("td")) >= 6
     ]
-    for sel in selectors:
-        for tb in soup.select(sel):
-            trs = tb.find_all("tr")
-            if not trs:
-                continue
-            found_boat: Optional[int] = None
-            for td in trs[0].find_all("td")[:3]:
-                txt = td.get_text(strip=True)
+    if len(candidates) >= 6:
+        return candidates[:6]
+
+    return soup.find_all("tbody")[:6]
+
+
+def _extract_boat_text_blocks(html_text: str) -> List[str]:
+    """
+    出走表HTMLから1〜6号艇ごとのテキストブロックを抽出する。
+    tbody 単位で6艇揃わない場合は tr 単位やテーブル行から艇番（1〜6）を起点に集める。
+    """
+    soup = BeautifulSoup(html_text, "html.parser")
+    boat_texts: Dict[int, List[str]] = {b: [] for b in range(1, 7)}
+
+    for tb in soup.select("div.table1 table tbody"):
+        trs = tb.find_all("tr")
+        found_boat: Optional[int] = None
+        for tr in trs[:2]:
+            for td in tr.find_all(["td", "th"])[:3]:
+                txt = td.get_text(" ", strip=True)
                 if txt in {"1", "2", "3", "4", "5", "6"}:
                     found_boat = int(txt)
                     break
-            if found_boat is not None and found_boat not in boat_tbodies:
-                boat_tbodies[found_boat] = tb
+            if found_boat is not None:
+                break
+        if found_boat is not None:
+            boat_texts[found_boat].append(re.sub(r"\s+", " ", tb.get_text(" ", strip=True)))
 
-        if len(boat_tbodies) == 6:
-            return [boat_tbodies[b] for b in range(1, 7)]
+    if all(len(boat_texts[b]) > 0 for b in range(1, 7)):
+        return [" / ".join(boat_texts[b]) for b in range(1, 7)]
 
-    if boat_tbodies:
-        ordered = [boat_tbodies[b] for b in sorted(boat_tbodies.keys())]
-        return ordered[:6]
+    for tr in soup.select("div.table1 table tr, table tr"):
+        cells = [re.sub(r"\s+", " ", c.get_text(" ", strip=True)) for c in tr.find_all(["td", "th"])]
+        if not cells:
+            continue
+        found_boat = None
+        for c in cells[:2]:
+            if c in {"1", "2", "3", "4", "5", "6"}:
+                found_boat = int(c)
+                break
+        if found_boat is not None:
+            boat_texts[found_boat].append(" | ".join(cells))
 
-    candidates = [
-        tb for tb in soup.select("table tbody")
-        if len(tb.find_all("tr")) >= 2 and len(tb.find_all("td")) >= 5
-    ]
-    return candidates[:6]
+    if any(len(boat_texts[b]) > 0 for b in range(1, 7)):
+        return [" / ".join(boat_texts[b]) for b in range(1, 7)]
+
+    return []
 
 
 def parse_racelist_winrate_rank_and_motor2ren(
@@ -464,13 +502,17 @@ def parse_racelist_winrate_rank_and_motor2ren(
     if not html_text:
         return winrates, ranks, motor_2ren
 
-    tbodies = _extract_6_boat_tbodies(html_text)
-    for idx in range(min(6, len(tbodies))):
-        boat_no = idx + 1
-        tb = tbodies[idx]
-        text_block = re.sub(r"\s+", " ", tb.get_text(" ", strip=True))
+    blocks = _extract_boat_text_blocks(html_text)
+    if not blocks:
+        tbodies = _extract_6_boat_tbodies(html_text)
+        blocks = [re.sub(r"\s+", " ", tb.get_text(" ", strip=True)) for tb in tbodies[:6]]
 
-        # 1) ランク（A1 / A2 / B1 / B2）
+    for idx in range(min(6, len(blocks))):
+        boat_no = idx + 1
+        text_block = blocks[idx]
+        if not text_block:
+            continue
+
         m_rank = re.search(r"(A1|A2|B1|B2)", text_block)
         if m_rank:
             ranks[boat_no] = m_rank.group(1).upper()
@@ -481,14 +523,12 @@ def parse_racelist_winrate_rank_and_motor2ren(
         else:
             tail = text_block
 
-        # 2) 全国勝率（1.00〜9.99 の小数第2位）
         wr_matches = re.findall(r"(?<!\d)([1-9]\.[0-9]{2})(?!\d)", tail)
         if not wr_matches:
             wr_matches = re.findall(r"(?<!\d)([1-9]\.[0-9]{2})(?!\d)", text_block)
         if wr_matches:
             winrates[boat_no] = wr_matches[0]
 
-        # 3) モーター2連率（xx.xx% または 2連率候補）
         pct_matches = re.findall(r"(?<!\d)(\d{1,3}\.\d{2})\s*%", tail)
         found_m2 = False
         for cand in pct_matches:
@@ -515,11 +555,14 @@ def parse_beforeinfo_exhibits(html_text: str) -> Dict[int, str]:
     if not html_text:
         return exhibits
 
-    tbodies = _extract_6_boat_tbodies(html_text)
-    for idx in range(min(6, len(tbodies))):
+    blocks = _extract_boat_text_blocks(html_text)
+    if not blocks:
+        tbodies = _extract_6_boat_tbodies(html_text)
+        blocks = [re.sub(r"\s+", " ", tb.get_text(" ", strip=True)) for tb in tbodies[:6]]
+
+    for idx in range(min(6, len(blocks))):
         boat_no = idx + 1
-        tb = tbodies[idx]
-        text_block = re.sub(r"\s+", " ", tb.get_text(" ", strip=True))
+        text_block = blocks[idx]
         matches = re.findall(r"(?<!\d)([67]\.[0-9]{2})(?!\d)", text_block)
         if matches:
             exhibits[boat_no] = matches[-1]
@@ -604,7 +647,7 @@ def run_official_fetch_test(
             title_el = soup.find("title")
             result["title"] = title_el.get_text(" ", strip=True) if title_el else ""
             result["has_table1"] = len(soup.select("div.table1")) > 0
-            result["tbody_count"] = len(_extract_6_boat_tbodies(txt))
+            result["tbody_count"] = len(_extract_boat_text_blocks(txt)) or len(_extract_6_boat_tbodies(txt))
             plain = soup.get_text(" ", strip=True)
             result["has_rank_word"] = bool(re.search(r"\b(?:A1|A2|B1|B2)\b", plain))
             result["snippet"] = plain[:300]
