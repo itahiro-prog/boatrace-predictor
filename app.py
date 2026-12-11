@@ -594,7 +594,7 @@ def run_official_fetch_test(
     }
 
     try:
-        resp = requests.get(url, headers=headers, timeout=6.0)
+        resp = requests.get(url, headers=headers, timeout=(3.0, 15.0))
         result["status_code"] = resp.status_code
         txt = resp.text or ""
         result["bytes"] = len(txt)
