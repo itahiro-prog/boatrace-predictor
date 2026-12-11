@@ -2336,6 +2336,44 @@ if "race_store" not in st.session_state:
     st.session_state["race_store"] = {}
 if "history_auto_loaded" not in st.session_state:
     st.session_state["history_auto_loaded"] = True
+def github_load_json_folder(folder: str = "drafts"):
+    cfg = get_github_config()
+    if not cfg:
+        return 0, "GitHub 未設定のため過去データを読み込めません"
+
+    dir_path = f"{cfg['base_dir']}/{folder.strip('/')}" if cfg["base_dir"] else folder.strip("/")
+    url = f"https://api.github.com/repos/{cfg['owner']}/{cfg['repo']}/contents/{dir_path}"
+    res = requests.get(url, headers=_gh_headers(cfg["token"]), params={"ref": cfg["branch"]}, timeout=15)
+    if res.status_code != 200:
+        return 0, f"過去データフォルダ未作成または取得不可 ({res.status_code})"
+
+    items = res.json()
+    if not isinstance(items, list):
+        return 0, "過去データ一覧の形式が想定外です"
+
+    loaded_count = 0
+    for entry in items:
+        name = entry.get("name", "")
+        dl_url = entry.get("download_url")
+        if not name.endswith(".json") or not dl_url:
+            continue
+        raw_res = requests.get(dl_url, headers=HEADERS, timeout=15)
+        if raw_res.status_code != 200:
+            continue
+        try:
+            race_list = json.loads(raw_res.text)
+            if isinstance(race_list, list):
+                for r_item in race_list:
+                    hd = str(r_item.get("date", ""))
+                    jcd = str(r_item.get("jcd", ""))
+                    rno = r_item.get("rno")
+                    if hd and jcd and rno:
+                        st.session_state["race_store"][f"{hd}_{jcd}_{rno}"] = r_item
+                        loaded_count += 1
+        except Exception:
+            continue
+
+    return loaded_count, f"GitHub から {loaded_count} レース分の過去データを読み込みました"
     github_load_json_folder("drafts")
 if "app_date_initialized" not in st.session_state:
     st.session_state["app_date_initialized"] = True
