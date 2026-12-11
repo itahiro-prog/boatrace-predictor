@@ -551,7 +551,7 @@ def parse_racelist_winrate_rank_and_motor2ren(
         if wr_matches:
             winrates[boat_no] = wr_matches[0]
 
-       # 3) モーター2連率（ボート3連率を避けて rate_like の先頭〜2番目を優先）
+       # 3) モーター2連率（全国3連率になるケースを避け、rate_like[2] -> [1] -> [0] の順で優先）
         found_m2 = False
         pct_matches = re.findall(r"(?<!\d)(\d{1,3}\.\d{2})\s*%", tail)
         for cand in pct_matches:
@@ -565,8 +565,10 @@ def parse_racelist_winrate_rank_and_motor2ren(
             dec_all = re.findall(r"(?<!\d)([1-9]\.[0-9]{2}|[1-9][0-9]\.[0-9]{2})(?!\d)", tail)
             rate_like = [x for x in dec_all if 10.0 <= float(x) <= 95.0]
 
-            # 末尾側にあるボート3連率・ボート2連率を避け、[1]（なければ [0]）を優先
-            if len(rate_like) >= 2:
+            # 全国3連率に当たる位置を避け、モーター2連率になりやすいインデックスを優先
+            if len(rate_like) >= 3:
+                motor_2ren[boat_no] = f"{float(rate_like[2]):.2f}"
+            elif len(rate_like) == 2:
                 motor_2ren[boat_no] = f"{float(rate_like[1]):.2f}"
             elif len(rate_like) == 1:
                 motor_2ren[boat_no] = f"{float(rate_like[0]):.2f}"
