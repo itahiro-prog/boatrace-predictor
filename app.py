@@ -517,7 +517,8 @@ def _extract_motor2ren_from_html_and_block(
 ) -> str:
     """
     1艇分のテキスト/HTMLからモーター2連率（xx.xx）を特定する。
-    公式出走表の [全国2連率, 全国3連率, 当地2連率, 当地3連率, モータ2連率, モータ3連率, ボート2連率, ボート3連率]
+    一桁台の勝率・ST・出走回数などを除外し、公式の
+    [全国2連率, 全国3連率, 当地2連率, 当地3連率, モータ2連率, モータ3連率, ボート2連率, ボート3連率]
     の並び順（index 4）を優先して取得する。
     """
     # 1. % 表記がある場合
@@ -527,21 +528,23 @@ def _extract_motor2ren_from_html_and_block(
         if 0.0 <= val <= 100.0:
             return f"{val:.2f}"
 
-    # 2. ランク以降の tail（なければ text_block）から小数第2位の数値を抽出
+    # 2. tail から小数第2位の数値を抽出し、2連率・3連率の並び（8個前後）を特定
     src_txt = tail if tail else text_block
     dec_all = re.findall(r"(?<!\d)(\d{1,2}\.\d{2})(?!\d)", src_txt)
-    rates = [x for x in dec_all if 0.0 <= float(x) <= 99.99]
 
-    # 公式並び: [0]=全国2連率, [1]=全国3連率, [2]=当地2連率, [3]=当地3連率,
-    #           [4]=モータ2連率, [5]=モータ3連率, [6]=ボート2連率, [7]=ボート3連率
-    if len(rates) >= 5:
-        return f"{float(rates[4]):.2f}"
-    if len(rates) >= 4:
-        return f"{float(rates[3]):.2f}"
-    if len(rates) >= 3:
-        return f"{float(rates[2]):.2f}"
-    if rates:
-        return f"{float(rates[0]):.2f}"
+    # 8個以上の小数がある場合、末尾8個が [全国2連率..ボート3連率] になりやすい
+    if len(dec_all) >= 8:
+        eight = dec_all[-8:]
+        return f"{float(eight[4]):.2f}"
+
+    # 8個未満の場合は、10.00〜99.99 の2連率・3連率らしき値だけを抽出
+    rate_candidates = [x for x in dec_all if 10.0 <= float(x) <= 99.99]
+    if len(rate_candidates) >= 5:
+        return f"{float(rate_candidates[4]):.2f}"
+    if len(rate_candidates) >= 3:
+        return f"{float(rate_candidates[2]):.2f}"
+    if rate_candidates:
+        return f"{float(rate_candidates[0]):.2f}"
 
     return ""
 
