@@ -418,32 +418,37 @@ def _extract_6_boat_tbodies(html_text: str) -> List[object]:
     soup = BeautifulSoup(html_text, "html.parser")
     boat_tbodies: Dict[int, object] = {}
 
-    for tb in soup.select("div.table1 table tbody"):
-        trs = tb.find_all("tr")
-        if len(trs) < 2:
-            continue
-        first_tr_tds = trs[0].find_all("td")
-        found_boat: Optional[int] = None
-        for td in first_tr_tds[:2]:
-            txt = td.get_text(strip=True)
-            if txt in {"1", "2", "3", "4", "5", "6"}:
-                found_boat = int(txt)
-                break
+    selectors = [
+        "div.table1 table tbody",
+        "table.is-w748 tbody",
+        "table tbody",
+    ]
+    for sel in selectors:
+        for tb in soup.select(sel):
+            trs = tb.find_all("tr")
+            if not trs:
+                continue
+            found_boat: Optional[int] = None
+            for td in trs[0].find_all("td")[:3]:
+                txt = td.get_text(strip=True)
+                if txt in {"1", "2", "3", "4", "5", "6"}:
+                    found_boat = int(txt)
+                    break
+            if found_boat is not None and found_boat not in boat_tbodies:
+                boat_tbodies[found_boat] = tb
 
-        if found_boat is not None and found_boat not in boat_tbodies:
-            boat_tbodies[found_boat] = tb
+        if len(boat_tbodies) == 6:
+            return [boat_tbodies[b] for b in range(1, 7)]
 
-    if len(boat_tbodies) == 6:
-        return [boat_tbodies[b] for b in range(1, 7)]
+    if boat_tbodies:
+        ordered = [boat_tbodies[b] for b in sorted(boat_tbodies.keys())]
+        return ordered[:6]
 
     candidates = [
-        tb for tb in soup.select("div.table1 table tbody")
-        if len(tb.find_all("tr")) >= 2 and len(tb.find_all("td")) >= 6
+        tb for tb in soup.select("table tbody")
+        if len(tb.find_all("tr")) >= 2 and len(tb.find_all("td")) >= 5
     ]
-    if len(candidates) >= 6:
-        return candidates[:6]
-
-    return soup.find_all("tbody")[:6]
+    return candidates[:6]
 
 
 def parse_racelist_winrate_rank_and_motor2ren(
@@ -466,24 +471,24 @@ def parse_racelist_winrate_rank_and_motor2ren(
         text_block = re.sub(r"\s+", " ", tb.get_text(" ", strip=True))
 
         # 1) ランク（A1 / A2 / B1 / B2）
-        m_rank = re.search(r"(?:^|[^A-Za-z0-9])(A1|A2|B1|B2)(?:[^A-Za-z0-9]|$)", text_block)
+        m_rank = re.search(r"(A1|A2|B1|B2)", text_block)
         if m_rank:
             ranks[boat_no] = m_rank.group(1).upper()
 
         if ranks[boat_no]:
-            parts = re.split(rf"(?:^|[^A-Za-z0-9]){ranks[boat_no]}(?:[^A-Za-z0-9]|$)", text_block, maxsplit=1)
+            parts = re.split(ranks[boat_no], text_block, maxsplit=1)
             tail = parts[1] if len(parts) > 1 else text_block
         else:
             tail = text_block
 
-        # 2) 全国勝率（通常 1.00〜9.99 の小数第2位）
-        wr_candidates = re.findall(r"(?<!\d)([1-9]\.[0-9]{2})(?!\d)", tail)
-        if not wr_candidates:
-            wr_candidates = re.findall(r"(?<!\d)([1-9]\.[0-9]{2})(?!\d)", text_block)
-        if wr_candidates:
-            winrates[boat_no] = wr_candidates[0]
+        # 2) 全国勝率（1.00〜9.99 の小数第2位）
+        wr_matches = re.findall(r"(?<!\d)([1-9]\.[0-9]{2})(?!\d)", tail)
+        if not wr_matches:
+            wr_matches = re.findall(r"(?<!\d)([1-9]\.[0-9]{2})(?!\d)", text_block)
+        if wr_matches:
+            winrates[boat_no] = wr_matches[0]
 
-        # 3) モーター2連率（xx.xx% または 2連率候補の小数第2位）
+        # 3) モーター2連率（xx.xx% または 2連率候補）
         pct_matches = re.findall(r"(?<!\d)(\d{1,3}\.\d{2})\s*%", tail)
         found_m2 = False
         for cand in pct_matches:
