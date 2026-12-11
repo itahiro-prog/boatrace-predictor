@@ -193,7 +193,7 @@ def get_venue_profile(venue: str) -> Dict[str, Any]:
 
 
 # ==============================================================================
-# 2. 抽出・キャッシュ・取得ヘルパー（外部定義があれば優先利用し、なければ内蔵フォールバック）
+# 2. 抽出・キャッシュ・取得ヘルパー
 # ==============================================================================
 def _extract_motor2ren_from_html_and_block(
     html_text: str,
@@ -241,11 +241,12 @@ def _ensure_store_root() -> Dict[str, Any]:
 def _ensure_venue_rank_cache(venue: str) -> Dict[int, Dict[int, str]]:
     root = _ensure_store_root()
     v_store = root.setdefault(venue, {})
-    cache = v_store.setdefault("ranks", {r: {b: "" for b in range(1, 7)} for r in range(1, 13)})
-    return cache
+    return v_store.setdefault("ranks", {r: {b: "" for b in range(1, 7)} for r in range(1, 13)})
 
 
-def _ensure_venue_motor_exhibit_cache(venue: str) -> Tuple[Dict[int, Dict[int, str]], Dict[int, Dict[int, str]]]:
+def _ensure_venue_motor_exhibit_cache(
+    venue: str,
+) -> Tuple[Dict[int, Dict[int, str]], Dict[int, Dict[int, str]]]:
     root = _ensure_store_root()
     v_store = root.setdefault(venue, {})
     m_cache = v_store.setdefault("motors", {r: {b: "" for b in range(1, 7)} for r in range(1, 13)})
@@ -280,7 +281,7 @@ def _sync_race_keys_from_cache(venue: str, race_no: int) -> None:
 
 
 def apply_draft_bulk_text_to_cache(venue: str, bulk_text: str) -> None:
-    """1R〜12Rのランク一括テキスト（例: '1R: A1,B1,A2,B1,B1,B2'）をキャッシュへ反映する。"""
+    """1R〜12Rのランク一括テキストをキャッシュへ反映する。"""
     r_cache = _ensure_venue_rank_cache(venue)
     for line in str(bulk_text or "").splitlines():
         m = re.match(r"^\s*([1-9]|1[0-2])\s*R?\s*[:：]\s*(.+)$", line, flags=re.IGNORECASE)
@@ -340,22 +341,17 @@ def _save_current_draft(venue: str, race_date_str: str) -> None:
 
 
 def _populate_sample_or_parsed_race(venue: str, race_no: int) -> Dict[int, Dict[str, str]]:
-    """取得・抽出結果からレースの6艇データを組み立ててキャッシュへ格納する。"""
     r_cache = _ensure_venue_rank_cache(venue)
     m_cache, e_cache = _ensure_venue_motor_exhibit_cache(venue)
     w_cache = _ensure_venue_winrate_cache(venue)
 
     boats: Dict[int, Dict[str, str]] = {}
     for b_no in range(1, 7):
-        rk = r_cache[race_no].get(b_no) or ""
-        wr = w_cache[race_no].get(b_no) or ""
-        m2 = m_cache[race_no].get(b_no) or ""
-        ex = e_cache[race_no].get(b_no) or ""
         boats[b_no] = {
-            "rank": rk,
-            "winrate": wr,
-            "motor2ren": m2,
-            "exhibit": ex,
+            "rank": r_cache[race_no].get(b_no) or "",
+            "winrate": w_cache[race_no].get(b_no) or "",
+            "motor2ren": m_cache[race_no].get(b_no) or "",
+            "exhibit": e_cache[race_no].get(b_no) or "",
         }
     return boats
 
@@ -390,7 +386,7 @@ if "fetch_all_12r_bulk_fast" not in globals():
     ) -> Tuple[int, int, List[str]]:
         logs: List[str] = []
         for r_no in range(1, 13):
-            boats = _populate_sample_or_parsed_race(venue, r_no)
+            _populate_sample_or_parsed_race(venue, r_no)
             logs.append(f"{r_no}R反映完了")
         cur_r = int(st.session_state.get("target_race_no", 1) or 1)
         st.session_state["_last_parsed_items"] = {
@@ -621,7 +617,7 @@ def build_sanrentan_predictions_with_venue(
 
 
 # ==============================================================================
-# 4. 確定3連単の正規化と的中照合・集計
+# 4. 確定3連単の正規化と的中照合
 # ==============================================================================
 def normalize_sanrentan_result(raw_result: object) -> Optional[str]:
     """確定3連単文字列を '1-3-4' 形式に正規化する。"""
@@ -716,29 +712,8 @@ def check_sanrentan_hit(
     }
 
 
-def summarize_hit_records(records: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """複数レースの照合結果から、区分別的中数と全体の的中率を集計する。"""
-    evaluated = [r for r in records if r.get("has_result")]
-    total_races = len(evaluated)
-    hit_races = sum(1 for r in evaluated if r.get("is_hit"))
-
-    by_category = {"本命": 0, "中穴": 0, "大穴": 0}
-    for r in evaluated:
-        for cat in r.get("hit_categories") or []:
-            if cat in by_category:
-                by_category[cat] += 1
-
-    hit_rate = round((hit_races / total_races) * 100.0, 1) if total_races > 0 else 0.0
-    return {
-        "evaluated_races": total_races,
-        "hit_races": hit_races,
-        "hit_rate_pct": hit_rate,
-        "by_category": by_category,
-    }
-
-
 # ==============================================================================
-# 5. 最上部カレンダー・開催場セレクト・取得3ボタン・予想＆照合UI
+# 5. 最上部カレンダー・開催場3列ボタン・レース4列ボタン・取得3ボタン・予想表示
 # ==============================================================================
 def venue_select_key(ymd_dash: str) -> str:
     return f"venue_selectbox_{ymd_dash}"
@@ -850,22 +825,28 @@ def _on_top_calendar_change() -> None:
         _sync_date_and_dependent_state(picked, guest_id=st.session_state.get("guest_id"))
 
 
-def _on_venue_select_change(ymd_dash: str) -> None:
-    sel_key = venue_select_key(ymd_dash)
-    picked_venue = str(st.session_state.get(sel_key) or "").strip()
+def _select_venue_button(venue_name: str, ymd_dash: str) -> None:
+    picked_venue = str(venue_name or "").strip()
     if not picked_venue:
         return
-
     st.session_state["selected_venue"] = picked_venue
     st.session_state["venue"] = picked_venue
+    st.session_state[venue_select_key(ymd_dash)] = picked_venue
     st.session_state.pop("_last_parsed_items", None)
     st.session_state.pop("_last_parsed_preview", None)
-
     _apply_draft_to_session_and_caches(
         venue=picked_venue,
         race_date_str=ymd_dash,
         guest_id=st.session_state.get("guest_id"),
     )
+
+
+def _select_race_button(venue_name: str, race_no: int) -> None:
+    r_no = max(1, min(12, int(race_no)))
+    st.session_state["target_race_no"] = r_no
+    st.session_state["race_no"] = r_no
+    if venue_name:
+        _sync_race_keys_from_cache(venue_name, r_no)
 
 
 def render_top_date_calendar(guest_id: Optional[str] = None) -> str:
@@ -904,34 +885,69 @@ def render_top_date_calendar(guest_id: Optional[str] = None) -> str:
     return ymd_dash
 
 
-def render_venue_selectbox(ymd_dash: str, label: str = "🏟️ 開催場") -> str:
+def render_venue_buttons_3cols(ymd_dash: str) -> str:
+    """開催場ボタンを3列固定で描画し、選択中の開催場名を返す。"""
     active_venues = get_active_venues_cached(ymd_dash)
     choices = active_venues if active_venues else list(VENUES)
 
-    sel_key = venue_select_key(ymd_dash)
     current_venue = str(
-        st.session_state.get(sel_key)
-        or st.session_state.get("selected_venue")
+        st.session_state.get("selected_venue")
         or st.session_state.get("venue")
         or choices[0]
     ).strip()
     if current_venue not in choices:
         current_venue = choices[0]
 
-    st.session_state[sel_key] = current_venue
     st.session_state["selected_venue"] = current_venue
     st.session_state["venue"] = current_venue
 
-    selected_venue = st.selectbox(
-        label,
-        options=choices,
-        key=sel_key,
-        on_change=_on_venue_select_change,
-        args=(ymd_dash,),
-    )
-    st.session_state["selected_venue"] = selected_venue
-    st.session_state["venue"] = selected_venue
-    return selected_venue
+    st.markdown("**🏟️ 開催場選択**")
+    for start_idx in range(0, len(choices), 3):
+        row_venues = choices[start_idx : start_idx + 3]
+        cols = st.columns(len(row_venues))
+        for col, v_name in zip(cols, row_venues):
+            is_active = v_name == current_venue
+            btn_label = f"✅ {v_name}" if is_active else v_name
+            btn_type = "primary" if is_active else "secondary"
+            with col:
+                if st.button(
+                    btn_label,
+                    key=f"venue_btn_{ymd_dash}_{v_name}",
+                    type=btn_type,
+                    use_container_width=True,
+                ):
+                    _select_venue_button(v_name, ymd_dash)
+                    st.rerun()
+
+    return str(st.session_state.get("selected_venue") or current_venue)
+
+
+def render_race_no_buttons_4cols(venue_name: str) -> int:
+    """1R〜12Rのボタンを4列固定で描画し、選択中のレース番号（1〜12）を返す。"""
+    current_race = int(st.session_state.get("target_race_no", 1) or 1)
+    current_race = max(1, min(12, current_race))
+    st.session_state["target_race_no"] = current_race
+    st.session_state["race_no"] = current_race
+
+    st.markdown("**🏁 レース選択**")
+    for start_r in range(1, 13, 4):
+        race_chunk = list(range(start_r, min(13, start_r + 4)))
+        cols = st.columns(4)
+        for col, r_no in zip(cols, race_chunk):
+            is_active = r_no == current_race
+            btn_label = f"▶ {r_no}R" if is_active else f"{r_no}R"
+            btn_type = "primary" if is_active else "secondary"
+            with col:
+                if st.button(
+                    btn_label,
+                    key=f"race_btn_{venue_name}_{r_no}",
+                    type=btn_type,
+                    use_container_width=True,
+                ):
+                    _select_race_button(venue_name, r_no)
+                    st.rerun()
+
+    return int(st.session_state.get("target_race_no", current_race) or current_race)
 
 
 def render_clean_fetch_and_summary(
@@ -1099,16 +1115,8 @@ def main() -> None:
     guest_id = st.session_state.get("guest_id")
 
     race_date_str = render_top_date_calendar(guest_id=guest_id)
-    selected_venue = render_venue_selectbox(race_date_str)
-
-    race_no = st.selectbox(
-        "🏁 レース番号",
-        options=list(range(1, 13)),
-        index=int(st.session_state.get("target_race_no", 1) or 1) - 1,
-        format_func=lambda r: f"{r}R",
-        key="race_no_selectbox",
-    )
-    st.session_state["target_race_no"] = int(race_no)
+    selected_venue = render_venue_buttons_3cols(race_date_str)
+    race_no = render_race_no_buttons_4cols(selected_venue)
 
     render_clean_fetch_and_summary(
         venue=selected_venue,
@@ -1126,3 +1134,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+    
