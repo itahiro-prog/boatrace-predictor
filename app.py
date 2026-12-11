@@ -2515,27 +2515,29 @@ if page_mode == "🎯 予想・入力":
         with st.expander("📋 取得結果・通信診断ログ", expanded=False):
             st.write(" / ".join(st.session_state["last_official_bulk_details"]))
 
-    with st.expander("🧪 公式サイト 通信テスト（ブロック・HTML取得確認）", expanded=False):
-        test_page_type = st.selectbox(
+    with st.expander("🧪 公式サイト 通信テスト（ブロック・HTML取得確認）", expanded=True):
+        test_page_label = st.selectbox(
             "テスト対象ページ",
-            options=["racelist", "beforeinfo", "raceresult"],
-            format_func=lambda x: {
-                "racelist": "出走表（racelist）",
-                "beforeinfo": "直前情報・展示（beforeinfo）",
-                "raceresult": "結果（raceresult）",
-            }.get(x, x),
-            key=f"diag_page_type_{selected_venue}",
+            options=["出走表（racelist）", "直前情報・展示（beforeinfo）", "結果（raceresult）"],
+            key=f"diag_page_label_{selected_venue}",
         )
+        page_type_map = {
+            "出走表（racelist）": "racelist",
+            "直前情報・展示（beforeinfo）": "beforeinfo",
+            "結果（raceresult）": "raceresult",
+        }
+        resolved_page_type = page_type_map.get(test_page_label, "racelist")
+
         if st.button(
-            f"🧪 {selected_venue} {target_race_no}R（{race_date}）で通信テスト実行",
-            key=f"run_fetch_diag_btn_{selected_venue}_{target_race_no}",
+            f"🧪 {selected_venue} {target_race_no}R（{race_date}）で {resolved_page_type} 通信テスト実行",
+            key=f"run_fetch_diag_btn_{selected_venue}_{target_race_no}_{resolved_page_type}",
             use_container_width=True,
         ):
             st.session_state["last_fetch_diag"] = run_official_fetch_test(
                 venue=selected_venue,
                 race_date=race_date,
                 race_no=target_race_no,
-                page_type=test_page_type,
+                page_type=resolved_page_type,
             )
 
         diag_info = st.session_state.get("last_fetch_diag")
