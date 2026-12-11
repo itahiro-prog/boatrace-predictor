@@ -658,7 +658,6 @@ def run_official_fetch_test(
 
     return result
 
-
 def fetch_single_race_data_fast(
     venue: str,
     race_date: str,
@@ -677,6 +676,7 @@ def fetch_single_race_data_fast(
 
     got_any = False
     summary_parts: List[str] = []
+    preview_lines: List[str] = []
 
     with requests.Session() as sess:
         html_list, diag_list = _fetch_official_html_with_diag(
@@ -688,19 +688,27 @@ def fetch_single_race_data_fast(
             wr_cnt = 0
             m2_cnt = 0
             for b_no in range(1, 7):
-                if p_rk.get(b_no):
-                    r_cache[safe_r][b_no] = p_rk[b_no]
-                    st.session_state[rank_pick_key(venue, safe_r, b_no)] = p_rk[b_no]
-                    st.session_state[light_rank_pick_key(venue, safe_r, b_no)] = p_rk[b_no]
+                rk_val = str(p_rk.get(b_no, "")).strip().upper()
+                wr_val = str(p_wr.get(b_no, "")).strip()
+                m2_val = str(p_m2.get(b_no, "")).strip()
+
+                if rk_val in RANK_SCORE_MAP:
+                    r_cache[safe_r][b_no] = rk_val
+                    st.session_state[rank_pick_key(venue, safe_r, b_no)] = rk_val
+                    st.session_state[light_rank_pick_key(venue, safe_r, b_no)] = rk_val
                     rk_cnt += 1
-                if p_wr.get(b_no):
-                    w_cache[safe_r][b_no] = p_wr[b_no]
-                    st.session_state[winrate_num_key(venue, safe_r, b_no)] = p_wr[b_no]
+                if wr_val:
+                    w_cache[safe_r][b_no] = wr_val
+                    st.session_state[winrate_num_key(venue, safe_r, b_no)] = wr_val
                     wr_cnt += 1
-                if p_m2.get(b_no):
-                    m_cache[safe_r][b_no] = p_m2[b_no]
-                    st.session_state[motor_num_key(venue, safe_r, b_no)] = p_m2[b_no]
+                if m2_val:
+                    m_cache[safe_r][b_no] = m2_val
+                    st.session_state[motor_num_key(venue, safe_r, b_no)] = m2_val
                     m2_cnt += 1
+
+                preview_lines.append(
+                    f"{b_no}号艇: ランク={rk_val or '-'} / 勝率={wr_val or '-'} / 2連率={m2_val or '-'}"
+                )
 
             total_items = rk_cnt + wr_cnt + m2_cnt
             if total_items > 0:
@@ -721,9 +729,10 @@ def fetch_single_race_data_fast(
                 p_ex = parse_beforeinfo_exhibits(html_ex)
                 ex_cnt = 0
                 for b_no in range(1, 7):
-                    if p_ex.get(b_no):
-                        e_cache[safe_r][b_no] = p_ex[b_no]
-                        st.session_state[exhibit_pick_key(venue, safe_r, b_no)] = p_ex[b_no]
+                    ex_val = str(p_ex.get(b_no, "")).strip()
+                    if ex_val:
+                        e_cache[safe_r][b_no] = ex_val
+                        st.session_state[exhibit_pick_key(venue, safe_r, b_no)] = ex_val
                         ex_cnt += 1
                 if ex_cnt > 0:
                     got_any = True
@@ -748,6 +757,7 @@ def fetch_single_race_data_fast(
             else:
                 summary_parts.append(f"結果なし({diag_res})")
 
+    st.session_state["_last_parsed_preview"] = preview_lines
     st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(venue)
     _sync_race_keys_from_cache(venue, safe_r)
 
