@@ -314,6 +314,8 @@ def auto_save_race_result_to_past(
 # ==================== [1/4 END] ====================
 
 
+
+
 # ==================== [2/4 START] ====================
 def _fetch_official_html_with_diag(
     page_type: str,
@@ -507,6 +509,70 @@ def _extract_boat_text_blocks(html_text: str) -> List[str]:
     return []
 
 
+def _extract_motor2ren_from_html_and_block(
+    html_text: str,
+    boat_no: int,
+    text_block: str,
+    tail: str,
+) -> str:
+    """
+    1艇分のHTMLまたはテキストブロックからモーター2連率（xx.xx）を特定する。
+    """
+    if html_text and "<td" in html_text:
+        soup = BeautifulSoup(html_text, "html.parser")
+        for tb in soup.select("div.table1 table tbody, table tbody"):
+            if _detect_boat_no_from_element(tb) != boat_no:
+                continue
+
+            trs = tb.find_all("tr")
+            for tr in trs:
+                tds = [re.sub(r"\s+", " ", td.get_text(" ", strip=True)) for td in tr.find_all("td")]
+                for idx_c in range(len(tds) - 1):
+                    cur_t = tds[idx_c].strip()
+                    nxt_t = tds[idx_c + 1].strip()
+                    if re.fullmatch(r"\d{1,2}", cur_t) and 1 <= int(cur_t) <= 99:
+                        m_rate = re.search(r"(?<!\d)(\d{1,2}\.\d{2})(?!\d)", nxt_t)
+                        if m_rate:
+                            val = float(m_rate.group(1))
+                            if 5.0 <= val <= 95.0:
+                                return f"{val:.2f}"
+
+            all_tds = [re.sub(r"\s+", " ", td.get_text(" ", strip=True)) for td in tb.find_all("td")]
+            for idx_c, cell_txt in enumerate(all_tds):
+                if "モーター" in cell_txt and "ボート" not in cell_txt:
+                    m_in = re.search(r"(?<!\d)(\d{1,2}\.\d{2})(?!\d)", cell_txt)
+                    if m_in and 5.0 <= float(m_in.group(1)) <= 95.0:
+                        return f"{float(m_in.group(1)):.2f}"
+                    if idx_c + 1 < len(all_tds):
+                        m_nxt = re.search(r"(?<!\d)(\d{1,2}\.\d{2})(?!\d)", all_tds[idx_c + 1])
+                        if m_nxt and 5.0 <= float(m_nxt.group(1)) <= 95.0:
+                            return f"{float(m_nxt.group(1)):.2f}"
+
+    pct_matches = re.findall(r"(?<!\d)(\d{1,3}\.\d{2})\s*%", tail or text_block)
+    for cand in pct_matches:
+        val = float(cand)
+        if 0.0 <= val <= 100.0:
+            return f"{val:.2f}"
+
+    src_txt = tail or text_block
+    m_after_motor = re.search(
+        r"(?:モーター[^\d]{0,10})?\b([1-9]\d?)\b(?:\s+|\s*\|\s*|\s*/\s*)([1-9]?\d\.\d{2})(?!\d)",
+        src_txt,
+    )
+    if m_after_motor:
+        val = float(m_after_motor.group(2))
+        if 5.0 <= val <= 95.0:
+            return f"{val:.2f}"
+
+    dec_all = re.findall(r"(?<!\d)([1-9]\.[0-9]{2}|[1-9][0-9]\.[0-9]{2})(?!\d)", src_txt)
+    rate_like = [x for x in dec_all if 10.0 <= float(x) <= 95.0]
+    if rate_like:
+        pick_i = min(2, len(rate_like) - 1) if len(rate_like) >= 3 else 0
+        return f"{float(rate_like[pick_i]):.2f}"
+
+    return ""
+
+
 def parse_racelist_winrate_rank_and_motor2ren(
     html_text: str,
 ) -> Tuple[Dict[int, str], Dict[int, str], Dict[int, str]]:
@@ -531,7 +597,6 @@ def parse_racelist_winrate_rank_and_motor2ren(
         if not text_block:
             continue
 
-        # 1) ランク（A1 / A2 / B1 / B2）
         m_rank = re.search(r"(?:^|[^A-Za-z0-9])(A1|A2|B1|B2)(?:[^A-Za-z0-9]|$)", text_block)
         if not m_rank:
             m_rank = re.search(r"(A1|A2|B1|B2)", text_block)
@@ -539,39 +604,27 @@ def parse_racelist_winrate_rank_and_motor2ren(
             ranks[boat_no] = m_rank.group(1).upper()
 
         if ranks[boat_no]:
-            parts = re.split(rf"(?:^|[^A-Za-z0-9]){ranks[boat_no]}(?:[^A-Za-z0-9]|$)", text_block, maxsplit=1)
+            parts = re.split(
+                rf"(?:^|[^A-Za-z0-9]){ranks[boat_no]}(?:[^A-Za-z0-9]|$)",
+                text_block,
+                maxsplit=1,
+            )
             tail = parts[1] if len(parts) > 1 else text_block
         else:
             tail = text_block
 
-        # 2) 全国勝率（ランク直後に出る 1.00〜9.99 の小数第2位を優先）
         wr_matches = re.findall(r"(?<!\d)([1-9]\.[0-9]{2})(?!\d)", tail)
         if not wr_matches:
             wr_matches = re.findall(r"(?<!\d)([1-9]\.[0-9]{2})(?!\d)", text_block)
         if wr_matches:
             winrates[boat_no] = wr_matches[0]
 
-       # 3) モーター2連率（全国3連率になるケースを避け、rate_like[2] -> [1] -> [0] の順で優先）
-        found_m2 = False
-        pct_matches = re.findall(r"(?<!\d)(\d{1,3}\.\d{2})\s*%", tail)
-        for cand in pct_matches:
-            val = float(cand)
-            if 0.0 <= val <= 100.0:
-                motor_2ren[boat_no] = f"{val:.2f}"
-                found_m2 = True
-                break
-
-        if not found_m2:
-            dec_all = re.findall(r"(?<!\d)([1-9]\.[0-9]{2}|[1-9][0-9]\.[0-9]{2})(?!\d)", tail)
-            rate_like = [x for x in dec_all if 10.0 <= float(x) <= 95.0]
-
-            # 全国3連率に当たる位置を避け、モーター2連率になりやすいインデックスを優先
-            if len(rate_like) >= 3:
-                motor_2ren[boat_no] = f"{float(rate_like[2]):.2f}"
-            elif len(rate_like) == 2:
-                motor_2ren[boat_no] = f"{float(rate_like[1]):.2f}"
-            elif len(rate_like) == 1:
-                motor_2ren[boat_no] = f"{float(rate_like[0]):.2f}"
+        motor_2ren[boat_no] = _extract_motor2ren_from_html_and_block(
+            html_text=html_text,
+            boat_no=boat_no,
+            text_block=text_block,
+            tail=tail,
+        )
 
     return winrates, ranks, motor_2ren
 
