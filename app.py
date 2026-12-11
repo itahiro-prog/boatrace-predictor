@@ -551,7 +551,7 @@ def parse_racelist_winrate_rank_and_motor2ren(
         if wr_matches:
             winrates[boat_no] = wr_matches[0]
 
-       # 3) モーター2連率（当地2連率が [1] にある並び順を基準に、次のモーター2連率を優先取得）
+       # 3) モーター2連率（%表記優先、なければ rate_like の後ろ側を優先）
         found_m2 = False
         pct_matches = re.findall(r"(?<!\d)(\d{1,3}\.\d{2})\s*%", tail)
         for cand in pct_matches:
@@ -562,16 +562,13 @@ def parse_racelist_winrate_rank_and_motor2ren(
                 break
 
         if not found_m2:
-            # 1.00〜9.99 を除いた 2連率候補（10.00〜95.00）を抽出
             dec_all = re.findall(r"(?<!\d)([1-9]\.[0-9]{2}|[1-9][0-9]\.[0-9]{2})(?!\d)", tail)
             rate_like = [x for x in dec_all if 10.0 <= float(x) <= 95.0]
 
-            # [0]=全国2連率, [1]=当地2連率, [2]=モーター2連率, [3]=ボート2連率 の順を想定
-            if len(rate_like) >= 3:
-                motor_2ren[boat_no] = f"{float(rate_like[2]):.2f}"
-            elif len(rate_like) == 2:
-                motor_2ren[boat_no] = f"{float(rate_like[1]):.2f}"
-            elif rate_like:
+            # 2連率候補が複数ある場合、後ろから2番目（モーター2連率の位置になりやすい）を優先
+            if len(rate_like) >= 2:
+                motor_2ren[boat_no] = f"{float(rate_like[-2]):.2f}"
+            elif len(rate_like) == 1:
                 motor_2ren[boat_no] = f"{float(rate_like[0]):.2f}"
 
     return winrates, ranks, motor_2ren
