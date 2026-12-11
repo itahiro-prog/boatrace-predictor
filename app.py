@@ -2330,7 +2330,19 @@ if page_mode == "🎯 予想・入力":
     except Exception:
         prev_pred_date_obj = pd.to_datetime(default_today).date()
 
-    
+    today = date.today()
+if "race_store" not in st.session_state:
+    st.session_state["race_store"] = {}
+if "history_auto_loaded" not in st.session_state:
+    st.session_state["history_auto_loaded"] = True
+    github_load_json_folder("drafts")
+if "app_date_initialized" not in st.session_state:
+    st.session_state["app_date_initialized"] = True
+    st.session_state["selected_date"] = today
+elif "selected_date" not in st.session_state:
+    st.session_state["selected_date"] = today
+
+selected_date = st.date_input("開催日", key="selected_date")
 
     if isinstance(selected_date, (list, tuple)):
         selected_date = selected_date[0] if selected_date else prev_pred_date_obj
