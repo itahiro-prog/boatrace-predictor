@@ -3,7 +3,7 @@ import base64
 import json
 import os
 import re
-import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from io import StringIO
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -42,11 +42,20 @@ VENUE_JCD_MAP: Dict[str, str] = {
     "下関": "19", "若松": "20", "芦屋": "21", "福岡": "22", "唐津": "23", "大村": "24",
 }
 
+JCD_TO_VENUE_MAP: Dict[str, str] = {v: k for k, v in VENUE_JCD_MAP.items()}
+
 PAGE_OPTIONS: List[str] = [
     "🎯 予想・入力",
     "🏁 結果・判定",
     "📊 成績・グラフ",
     "☁️ データ・保存",
+]
+
+PAGE_META: List[Tuple[str, str, str]] = [
+    ("🎯 予想・入力", "🎯 予想・入力", "出走表取得・ランク/モーター/展示・予想"),
+    ("🏁 結果・判定", "🏁 結果・判定", "3連単結果の入力・取得・的中判定"),
+    ("📊 成績・グラフ", "📊 成績・グラフ", "艇番別集計・着順/3連率グラフ"),
+    ("☁️ データ・保存", "☁️ データ・保存", "ドラフト同期・まとめ反映＆クリア"),
 ]
 
 COLUMNS: List[str] = [
@@ -309,7 +318,14 @@ def auto_save_race_result_to_past(
 
 
 # ==================== [2/4 START] ====================
-def _fetch_official_html(page_type: str, venue: str, race_date: str, race_no: int) -> Optional[str]:
+def _fetch_official_html(
+    page_type: str,
+    venue: str,
+    race_date: str,
+    race_no: int,
+    session: Optional[requests.Session] = None,
+    timeout_sec: float = 7.0,
+) -> Optional[str]:
     jcd = VENUE_JCD_MAP.get(venue)
     if not jcd:
         return None
@@ -324,12 +340,49 @@ def _fetch_official_html(page_type: str, venue: str, race_date: str, race_no: in
         "Accept-Language": "ja,en-US;q=0.9,en;q=0.8",
     }
     try:
-        resp = requests.get(url, headers=headers, timeout=15)
+        client = session if session is not None else requests
+        resp = client.get(url, headers=headers, timeout=timeout_sec)
         if resp.status_code == 200 and resp.text:
             return resp.text
     except Exception:
         pass
     return None
+
+
+def fetch_active_venues_for_date(race_date_str: str) -> List[str]:
+    ymd = re.sub(r"[^0-9]", "", str(race_date_str or ""))
+    if len(ymd) != 8:
+        return list(VENUES)
+
+    url = f"https://www.boatrace.jp/owpc/pc/race/index?hd={ymd}"
+    try:
+        resp = requests.get(
+            url,
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=6.0,
+        )
+        if resp.status_code != 200 or not resp.text:
+            return list(VENUES)
+
+        soup = BeautifulSoup(resp.text, "html.parser")
+        found: List[str] = []
+
+        for a_tag in soup.find_all("a", href=True):
+            m = re.search(r"jcd=(\d{2})", a_tag["href"])
+            if m:
+                v_name = JCD_TO_VENUE_MAP.get(m.group(1))
+                if v_name and v_name not in found:
+                    found.append(v_name)
+
+        if not found:
+            page_text = soup.get_text(" ", strip=True)
+            for v_name in VENUES:
+                if v_name in page_text and v_name not in found:
+                    found.append(v_name)
+
+        return found if found else list(VENUES)
+    except Exception:
+        return list(VENUES)
 
 
 def _extract_6_boat_tbodies(html_text: str) -> List[object]:
@@ -364,11 +417,14 @@ def _extract_6_boat_tbodies(html_text: str) -> List[object]:
     return soup.find_all("tbody")[:6]
 
 
-def parse_racelist_ranks_and_motors(html_text: str) -> Tuple[Dict[int, str], Dict[int, str]]:
+def parse_racelist_ranks_motors_and_winrates(
+    html_text: str,
+) -> Tuple[Dict[int, str], Dict[int, str], Dict[int, str]]:
     ranks: Dict[int, str] = {b: "" for b in range(1, 7)}
     motors: Dict[int, str] = {b: "" for b in range(1, 7)}
+    winrates: Dict[int, str] = {b: "" for b in range(1, 7)}
     if not html_text:
-        return ranks, motors
+        return ranks, motors, winrates
 
     tbodies = _extract_6_boat_tbodies(html_text)
     for idx in range(min(6, len(tbodies))):
@@ -382,6 +438,15 @@ def parse_racelist_ranks_and_motors(html_text: str) -> Tuple[Dict[int, str], Dic
 
         after_rank = re.split(r"\b(?:A1|A2|B1|B2)\b", text_block, maxsplit=1)
         tail = after_rank[1] if len(after_rank) > 1 else text_block
+
+        # 全国勝率・2連率・3連率などの小数点表記から全国勝率（1.00〜9.99）を抽出
+        rate_matches = re.findall(r"\b([1-9]\.[0-9]{2})\b", tail)
+        if rate_matches:
+            winrates[boat_no] = rate_matches[0]
+        else:
+            all_rates = re.findall(r"\b([1-9]\.[0-9]{2})\b", text_block)
+            if all_rates:
+                winrates[boat_no] = all_rates[0]
 
         m_rate_before = re.search(r"\b([1-9][0-9]{0,2})\s+\d{1,3}\.\d{1,2}\s*%", tail)
         if m_rate_before:
@@ -400,7 +465,7 @@ def parse_racelist_ranks_and_motors(html_text: str) -> Tuple[Dict[int, str], Dic
                 motors[boat_no] = m_cell.group(1)
                 break
 
-    return ranks, motors
+    return ranks, motors, winrates
 
 
 def parse_beforeinfo_exhibits(html_text: str) -> Dict[int, str]:
@@ -446,20 +511,65 @@ def parse_raceresult_sanrentan(html_text: str) -> str:
         for tbl in soup.select(sel):
             t_text = tbl.get_text(" ", strip=True)
             if "3連単" in t_text or "着" in t_text:
-                m_dash = re.search(r"\b([1-6])\s*[-－=＝]\s*([1-6])\s*[-－=＝]\s*([1-6])\b", t_text)
+                m_dash = re.search(r"\b([1-6])\s*[-－–—=＝]\s*([1-6])\s*[-－–—=＝]\s*([1-6])\b", t_text)
                 if m_dash:
                     b1, b2, b3 = m_dash.group(1), m_dash.group(2), m_dash.group(3)
                     if len({b1, b2, b3}) == 3:
-                        return f"{b1}-{b2}-{b3}"
+                        norm = normalize_sanrentan(f"{b1}-{b2}-{b3}")
+                        if norm:
+                            return norm
 
     full_text = soup.get_text(" ", strip=True)
-    m_full = re.search(r"3連単[^1-6]{0,30}([1-6])\s*[-－=＝]\s*([1-6])\s*[-－=＝]\s*([1-6])", full_text)
+    m_full = re.search(r"3連単[^1-6]{0,30}([1-6])\s*[-－–—=＝]\s*([1-6])\s*[-－–—=＝]\s*([1-6])", full_text)
     if m_full:
         b1, b2, b3 = m_full.group(1), m_full.group(2), m_full.group(3)
         if len({b1, b2, b3}) == 3:
-            return f"{b1}-{b2}-{b3}"
+            norm = normalize_sanrentan(f"{b1}-{b2}-{b3}")
+            if norm:
+                return norm
 
     return ""
+
+
+def _fetch_single_race_bundle(
+    venue: str,
+    race_date: str,
+    race_no: int,
+    include_result: bool = True,
+) -> Tuple[int, Dict[int, str], Dict[int, str], Dict[int, str], Dict[int, str], str]:
+    safe_r = max(1, min(12, int(race_no)))
+    ranks: Dict[int, str] = {b: "" for b in range(1, 7)}
+    motors: Dict[int, str] = {b: "" for b in range(1, 7)}
+    winrates: Dict[int, str] = {b: "" for b in range(1, 7)}
+    exhibits: Dict[int, str] = {b: "" for b in range(1, 7)}
+    sanrentan_val = ""
+
+    with requests.Session() as sess:
+        with ThreadPoolExecutor(max_workers=3 if include_result else 2) as inner_pool:
+            fut_list = inner_pool.submit(_fetch_official_html, "racelist", venue, race_date, safe_r, sess, 6.5)
+            fut_before = inner_pool.submit(_fetch_official_html, "beforeinfo", venue, race_date, safe_r, sess, 6.5)
+            fut_res = (
+                inner_pool.submit(_fetch_official_html, "raceresult", venue, race_date, safe_r, sess, 6.5)
+                if include_result
+                else None
+            )
+            html_list = fut_list.result()
+            html_before = fut_before.result()
+            html_result = fut_res.result() if fut_res is not None else None
+
+    if html_list:
+        p_rk, p_mt, p_wr = parse_racelist_ranks_motors_and_winrates(html_list)
+        ranks.update(p_rk)
+        motors.update(p_mt)
+        winrates.update(p_wr)
+
+    if html_before:
+        exhibits.update(parse_beforeinfo_exhibits(html_before))
+
+    if include_result and html_result:
+        sanrentan_val = parse_raceresult_sanrentan(html_result)
+
+    return safe_r, ranks, motors, winrates, exhibits, sanrentan_val
 
 
 def fetch_and_apply_official_race(
@@ -470,41 +580,53 @@ def fetch_and_apply_official_race(
     push_github: bool = False,
 ) -> Tuple[bool, str]:
     safe_r = max(1, min(12, int(race_no)))
-    html_list = _fetch_official_html("racelist", venue, race_date, safe_r)
-    html_before = _fetch_official_html("beforeinfo", venue, race_date, safe_r)
-    html_result = _fetch_official_html("raceresult", venue, race_date, safe_r)
+    _, ranks_map, motors_map, winrates_map, ex_map, sanrentan_val = _fetch_single_race_bundle(
+        venue=venue,
+        race_date=race_date,
+        race_no=safe_r,
+        include_result=True,
+    )
 
-    if not any([html_list, html_before, html_result]):
-        return False, f"公式サイトから {venue} {safe_r}R（{race_date}）のデータを取得できませんでした。"
+    if not any([
+        any(ranks_map.values()),
+        any(motors_map.values()),
+        any(winrates_map.values()),
+        any(ex_map.values()),
+        bool(sanrentan_val),
+    ]):
+        return False, f"公式サイトから {venue} {safe_r}R（{race_date}）のデータを取得できませんでした（未開催・データ未公開の可能性）。"
 
     v_cache = _ensure_venue_rank_cache(venue)
     m_cache, e_cache = _ensure_venue_motor_exhibit_cache(venue)
+    w_cache = _ensure_venue_winrate_cache(venue)
     res_cache = _ensure_race_results_cache(venue)
 
     updated_parts: List[str] = []
 
-    if html_list:
-        ranks_map, motors_map = parse_racelist_ranks_and_motors(html_list)
-        if any(ranks_map.values()):
-            for b_no, rk in ranks_map.items():
-                if rk:
-                    v_cache[safe_r][b_no] = rk
-            updated_parts.append("級別")
-        if any(motors_map.values()):
-            for b_no, mt in motors_map.items():
-                if mt:
-                    m_cache[safe_r][b_no] = mt
-            updated_parts.append("モーター")
+    if any(ranks_map.values()):
+        for b_no, rk in ranks_map.items():
+            if rk:
+                v_cache[safe_r][b_no] = rk
+        updated_parts.append("級別")
 
-    if html_before:
-        ex_map = parse_beforeinfo_exhibits(html_before)
-        if any(ex_map.values()):
-            for b_no, ex_v in ex_map.items():
-                if ex_v:
-                    e_cache[safe_r][b_no] = ex_v
-            updated_parts.append("展示")
+    if any(motors_map.values()):
+        for b_no, mt in motors_map.items():
+            if mt:
+                m_cache[safe_r][b_no] = mt
+        updated_parts.append("モーター")
 
-    sanrentan_val = parse_raceresult_sanrentan(html_result or "")
+    if any(winrates_map.values()):
+        for b_no, wr in winrates_map.items():
+            if wr:
+                w_cache[safe_r][b_no] = wr
+        updated_parts.append("勝率")
+
+    if any(ex_map.values()):
+        for b_no, ex_v in ex_map.items():
+            if ex_v:
+                e_cache[safe_r][b_no] = ex_v
+        updated_parts.append("展示")
+
     if sanrentan_val:
         col_name = COLUMNS[safe_r - 1]
         res_cache[col_name] = sanrentan_val
@@ -533,68 +655,111 @@ def fetch_and_apply_official_race(
         guest_id=guest_id,
     )
 
-    if not updated_parts:
-        return False, f"{venue} {safe_r}R のページは取得しましたが、反映できる項目が見つかりませんでした（未開催・データ未公開の可能性）。"
-
     return True, f"{venue} {safe_r}R（{race_date}）の公式データを反映しました：{' / '.join(updated_parts)}"
 
 
-def fetch_and_apply_official_races_bulk(
+def batch_fetch_race_range_fast(
     venue: str,
     race_date: str,
-    race_nos: Optional[List[int]] = None,
+    start_race: int,
+    end_race: int,
+    skip_already_filled: bool = True,
+    include_result: bool = True,
     guest_id: Optional[str] = None,
-    push_github: bool = False,
-    progress_callback=None,
-) -> Tuple[bool, str, List[str]]:
-    target_races = race_nos if race_nos else list(range(1, 13))
-    total = len(target_races)
-    summaries: List[str] = []
+    push_github_on_finish: bool = False,
+) -> Tuple[int, List[str]]:
+    r_cache = _ensure_venue_rank_cache(venue)
+    m_cache, e_cache = _ensure_venue_motor_exhibit_cache(venue)
+    w_cache = _ensure_venue_winrate_cache(venue)
+    res_cache = _ensure_race_results_cache(venue)
+
+    target_races: List[int] = []
+    for r_no in range(max(1, int(start_race)), min(12, int(end_race)) + 1):
+        col_name = COLUMNS[r_no - 1]
+        has_rk = any(str(r_cache.get(r_no, {}).get(b, "")).strip() for b in range(1, 7))
+        has_ex = any(str(e_cache.get(r_no, {}).get(b, "")).strip() for b in range(1, 7))
+        has_wr = any(str(w_cache.get(r_no, {}).get(b, "")).strip() for b in range(1, 7))
+        has_res = bool(normalize_sanrentan(res_cache.get(col_name, "")))
+        if skip_already_filled and has_rk and has_ex and has_wr and (not include_result or has_res):
+            continue
+        target_races.append(r_no)
+
+    if not target_races:
+        return 0, []
+
     success_count = 0
+    summaries: List[str] = []
+    total_targets = len(target_races)
+    prog_bar = st.progress(0.0, text=f"{venue} {start_race}R〜{end_race}R を高速取得中...")
 
-    for idx, r_no in enumerate(target_races):
-        safe_r = max(1, min(12, int(r_no)))
-        if progress_callback:
-            progress_callback(idx, total, f"{venue} {safe_r}R を取得中...")
+    with ThreadPoolExecutor(max_workers=min(6, total_targets)) as pool:
+        future_map = {
+            pool.submit(_fetch_single_race_bundle, venue, race_date, r_no, include_result): r_no
+            for r_no in target_races
+        }
+        done_cnt = 0
+        for fut in as_completed(future_map):
+            r_no = future_map[fut]
+            done_cnt += 1
+            col_name = COLUMNS[r_no - 1]
+            got_any = False
+            try:
+                _, p_rk, p_mt, p_wr, p_ex, p_res = fut.result()
+                for b_no in range(1, 7):
+                    if p_rk.get(b_no):
+                        r_cache[r_no][b_no] = p_rk[b_no]
+                        got_any = True
+                    if p_mt.get(b_no):
+                        m_cache[r_no][b_no] = p_mt[b_no]
+                        got_any = True
+                    if p_wr.get(b_no):
+                        w_cache[r_no][b_no] = p_wr[b_no]
+                        got_any = True
+                    if p_ex.get(b_no):
+                        e_cache[r_no][b_no] = p_ex[b_no]
+                        got_any = True
 
-        ok_r, _ = fetch_and_apply_official_race(
-            venue=venue,
-            race_date=race_date,
-            race_no=safe_r,
-            guest_id=guest_id,
-            push_github=False,
-        )
-        if ok_r:
-            success_count += 1
-            summaries.append(f"{safe_r}R: 取得済")
-        else:
-            summaries.append(f"{safe_r}R: 未公開/対象外")
+                if include_result and p_res:
+                    res_cache[col_name] = p_res
+                    st.session_state[f"race_{col_name}"] = p_res
+                    st.session_state[f"result_page_input_{venue}_{r_no}"] = p_res
+                    got_any = True
 
-        if idx < total - 1:
-            time.sleep(0.2)
+                if got_any:
+                    success_count += 1
+                    summaries.append(f"{r_no}R: 取得済" + (f"({p_res})" if p_res else ""))
+                    # ロック画面・中断対策：1レース取得ごとにローカルドラフトへ即時退避
+                    sync_all_draft_and_meta_to_github(
+                        venue=venue,
+                        race_date=race_date,
+                        target_race_no=r_no,
+                        push_github=False,
+                        guest_id=guest_id,
+                    )
+                else:
+                    summaries.append(f"{r_no}R: 未公開/対象外")
+            except Exception as exc:
+                summaries.append(f"{r_no}R: エラー({exc})")
 
-    cur_target_r = int(st.session_state.get("target_race_no", 1))
-    _sync_race_keys_from_cache(venue, cur_target_r)
+            prog_bar.progress(
+                done_cnt / total_targets,
+                text=f"{venue} {start_race}R〜{end_race}R 取得中（{done_cnt}/{total_targets}R完了）",
+            )
 
-    if push_github and success_count > 0:
+    st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(venue)
+    cur_r = int(st.session_state.get("target_race_no", 1))
+    _sync_race_keys_from_cache(venue, cur_r)
+
+    if push_github_on_finish and success_count > 0:
         sync_all_draft_and_meta_to_github(
             venue=venue,
             race_date=race_date,
-            target_race_no=cur_target_r,
+            target_race_no=cur_r,
             push_github=True,
             guest_id=guest_id,
         )
-        cur_past = load_past_df(venue, guest_id=guest_id)
-        if not cur_past.empty:
-            sync_csv_to_github(venue, cur_past, guest_id=guest_id)
 
-    if progress_callback:
-        progress_callback(total, total, "一括取得が完了しました。")
-
-    if success_count == 0:
-        return False, f"{venue}（{race_date}）の反映可能データが見つかりませんでした。", summaries
-
-    return True, f"{venue}（{race_date}）：{success_count}/{total} レース分の公式データを反映しました。", summaries
+    return success_count, summaries
 
 
 def fetch_and_apply_official_result_only(
@@ -668,6 +833,7 @@ def _empty_single_draft(default_date: str) -> Dict[str, object]:
         "races": {col: "" for col in COLUMNS},
         "motors": _empty_12x6_map(),
         "exhibits": _empty_12x6_map(),
+        "winrates": _empty_12x6_map(),
         "motor_ascending": True,
     }
 
@@ -684,6 +850,7 @@ def _normalize_single_draft(raw_obj: object, default_date: str) -> Dict[str, obj
         races_map[col] = str(races_raw.get(col) or "")
     base["motors"] = _normalize_12x6_map(raw_obj.get("motors"))
     base["exhibits"] = _normalize_12x6_map(raw_obj.get("exhibits"))
+    base["winrates"] = _normalize_12x6_map(raw_obj.get("winrates"))
     base["motor_ascending"] = bool(raw_obj.get("motor_ascending", True))
     return base
 
@@ -749,6 +916,10 @@ def exhibit_pick_key(venue: str, race_no: int, boat_no: int) -> str:
     return f"exhibit_time_{venue}_{race_no}R_{boat_no}号艇"
 
 
+def winrate_num_key(venue: str, race_no: int, boat_no: int) -> str:
+    return f"win_rate_{venue}_{race_no}R_{boat_no}号艇"
+
+
 def _ensure_venue_rank_cache(venue: str) -> Dict[int, Dict[int, str]]:
     if "_ranks_cache" not in st.session_state:
         st.session_state["_ranks_cache"] = {}
@@ -780,6 +951,15 @@ def _ensure_venue_motor_exhibit_cache(
     return m_all[venue], e_all[venue]
 
 
+def _ensure_venue_winrate_cache(venue: str) -> Dict[int, Dict[int, str]]:
+    if "_winrates_cache" not in st.session_state:
+        st.session_state["_winrates_cache"] = {}
+    w_all: Dict[str, Dict[int, Dict[int, str]]] = st.session_state["_winrates_cache"]
+    if venue not in w_all:
+        w_all[venue] = {r_no: {b_no: "" for b_no in range(1, 7)} for r_no in range(1, 13)}
+    return w_all[venue]
+
+
 def _sync_race_keys_from_cache(venue: str, race_no: int) -> None:
     v_cache = _ensure_venue_rank_cache(venue)
     r_map = v_cache.get(race_no, {b_no: "" for b_no in range(1, 7)})
@@ -791,9 +971,11 @@ def _sync_race_keys_from_cache(venue: str, race_no: int) -> None:
         st.session_state[light_rank_pick_key(venue, race_no, b_no)] = val
 
     m_cache, e_cache = _ensure_venue_motor_exhibit_cache(venue)
+    w_cache = _ensure_venue_winrate_cache(venue)
     for b_no in range(1, 7):
         st.session_state[motor_num_key(venue, race_no, b_no)] = str(m_cache[race_no].get(b_no, ""))
         st.session_state[exhibit_pick_key(venue, race_no, b_no)] = str(e_cache[race_no].get(b_no, ""))
+        st.session_state[winrate_num_key(venue, race_no, b_no)] = str(w_cache[race_no].get(b_no, ""))
 
 
 def _cache_to_serialized_12x6(
@@ -1005,63 +1187,106 @@ def predict_sanrentan(
     target_race_idx: int = 0,
     race_motors: Optional[Dict[str, object]] = None,
     race_exhibits: Optional[Dict[str, Optional[float]]] = None,
+    race_winrates: Optional[Dict[str, Optional[float]]] = None,
     motor_ascending: bool = True,
-    w_first: float = 3.5,
-    w_second: float = 2.0,
-    w_third: float = 1.0,
-    w_combo: float = 1.2,
-    w_rank: float = 1.1,
-    w_motor: float = 1.2,
-    w_exhibit: float = 24.0,
+    w_winrate: float = 3.0,
+    w_rank: float = 2.0,
+    w_lane: float = 2.0,
+    w_motor: float = 1.0,
+    w_exhibit: float = 1.0,
+    w_flow: float = 1.0,
 ) -> Tuple[List[Dict[str, object]], List[Dict[str, object]], List[Dict[str, object]]]:
-    score_map: Dict[str, float] = {}
-    rate3_map: Dict[str, float] = {}
+    # 枠順（割合 2 / 全体10）
+    lane_norm_map: Dict[str, float] = {
+        "1": 1.00,
+        "2": 0.72,
+        "3": 0.55,
+        "4": 0.42,
+        "5": 0.28,
+        "6": 0.18,
+    }
 
+    # 全国勝率（割合 3 / 全体10）
+    win_norm_map: Dict[str, float] = {str(b): 0.30 for b in range(1, 7)}
+    if race_winrates:
+        valid_wrs = [v for v in race_winrates.values() if v is not None and 0.5 <= v <= 10.0]
+        if valid_wrs:
+            min_wr = min(valid_wrs)
+            max_wr = max(valid_wrs)
+            span_wr = max_wr - min_wr
+            for b_str, wr in race_winrates.items():
+                if wr is not None and 0.5 <= wr <= 10.0:
+                    if span_wr > 0.05:
+                        win_norm_map[b_str] = max(0.05, min(1.0, (wr - min_wr) / span_wr))
+                    else:
+                        win_norm_map[b_str] = max(0.05, min(1.0, (wr - 2.0) / 6.5))
+
+    # ランク（割合 2 / 全体10）
+    rank_norm_map: Dict[str, float] = {str(b): 0.30 for b in range(1, 7)}
+    race_ranks = get_race_rank_map(parsed_race_ranks or [], target_race_idx)
+    rank_val_map = {"A1": 1.0, "A2": 0.68, "B1": 0.36, "B2": 0.10}
+    for b_str, rk_code in race_ranks.items():
+        if rk_code in rank_val_map:
+            rank_norm_map[b_str] = rank_val_map[rk_code]
+
+    # モーター（割合 1 / 全体10）
+    motor_bonuses = compute_motor_rank_bonuses(
+        race_motors=race_motors,
+        w_motor=1.0,
+        ascending=motor_ascending,
+    )
+    max_m_bonus = max(MOTOR_ORDER_BONUSES) if MOTOR_ORDER_BONUSES else 1.0
+    motor_norm_map: Dict[str, float] = {
+        b_str: max(0.0, min(1.0, mb / max_m_bonus)) if max_m_bonus > 0 else 0.25
+        for b_str, mb in motor_bonuses.items()
+    }
+
+    # 展示タイム（割合 1 / 全体10）
+    exhibit_norm_map: Dict[str, float] = {str(b): 0.30 for b in range(1, 7)}
+    if race_exhibits:
+        valid_ex = [v for v in race_exhibits.values() if v is not None and 6.0 <= v <= 7.5]
+        if valid_ex:
+            best_ex = min(valid_ex)
+            for b_str, e_val in race_exhibits.items():
+                if e_val is not None and 6.0 <= e_val <= 7.5:
+                    gap = max(0.0, e_val - best_ex)
+                    exhibit_norm_map[b_str] = max(0.05, min(1.0, 1.0 - (gap / 0.20)))
+
+    # これまでのレースの流れ（割合 1 / 全体10）
+    flow_raw_map: Dict[str, float] = {str(b): 0.0 for b in range(1, 7)}
+    rate3_map: Dict[str, float] = {}
     for _, r in stats_df.iterrows():
-        boat_num = int(str(r["艇番"]).replace("号艇", ""))
-        base = (
-            float(r["1着"]) * w_first
-            + float(r["2着"]) * w_second
-            + float(r["3着"]) * w_third
-            + 1.0
-        )
-        score_map[str(boat_num)] = base
-        rate3_map[str(boat_num)] = float(r.get("3連率(%)", 0.0))
+        b_num = int(str(r["艇番"]).replace("号艇", ""))
+        b_key = str(b_num)
+        flow_raw_map[b_key] += float(r["1着"]) * 3.0 + float(r["2着"]) * 1.8 + float(r["3着"]) * 1.0
+        rate3_map[b_key] = float(r.get("3連率(%)", 0.0))
 
     for raw in race_inputs:
         c = normalize_sanrentan(raw)
         if c:
             b1, b2, b3 = c.split("-")
-            score_map[b1] = score_map.get(b1, 1.0) + 1.2
-            score_map[b2] = score_map.get(b2, 1.0) + 0.8
-            score_map[b3] = score_map.get(b3, 1.0) + 0.4
+            flow_raw_map[b1] += 2.0
+            flow_raw_map[b2] += 1.2
+            flow_raw_map[b3] += 0.6
 
-    race_ranks = get_race_rank_map(parsed_race_ranks or [], target_race_idx)
-    for boat_str, rank_code in race_ranks.items():
-        if rank_code in RANK_SCORE_MAP:
-            score_map[boat_str] = max(
-                0.2,
-                score_map.get(boat_str, 1.0) + RANK_SCORE_MAP[rank_code] * w_rank,
-            )
+    max_flow = max(flow_raw_map.values()) if flow_raw_map else 0.0
+    flow_norm_map: Dict[str, float] = {
+        b_key: (val / max_flow) if max_flow > 0 else 0.30
+        for b_key, val in flow_raw_map.items()
+    }
 
-    motor_bonuses = compute_motor_rank_bonuses(
-        race_motors=race_motors,
-        w_motor=w_motor,
-        ascending=motor_ascending,
-    )
-    for boat_str, m_bonus in motor_bonuses.items():
-        if m_bonus != 0.0:
-            score_map[boat_str] = max(0.2, score_map.get(boat_str, 1.0) + m_bonus)
-
-    if race_exhibits:
-        valid_ex = [v for v in race_exhibits.values() if v is not None and 6.0 <= v <= 7.5]
-        if valid_ex:
-            best_ex = min(valid_ex)
-            for boat_str, e_val in race_exhibits.items():
-                if e_val is not None and 6.0 <= e_val <= 7.5:
-                    gap = max(0.0, e_val - best_ex)
-                    ex_bonus = max(0.0, 0.25 - gap) * w_exhibit
-                    score_map[boat_str] = max(0.2, score_map.get(boat_str, 1.0) + ex_bonus)
+    score_map: Dict[str, float] = {}
+    for b_num in range(1, 7):
+        b_key = str(b_num)
+        total_10 = (
+            win_norm_map[b_key] * w_winrate
+            + rank_norm_map[b_key] * w_rank
+            + lane_norm_map[b_key] * w_lane
+            + motor_norm_map[b_key] * w_motor
+            + exhibit_norm_map[b_key] * w_exhibit
+            + flow_norm_map[b_key] * w_flow
+        )
+        score_map[b_key] = max(0.1, round(total_10, 4))
 
     ranked_boats = sorted(score_map.items(), key=lambda x: x[1], reverse=True)
     top_boats = [b for b, _ in ranked_boats[:6]]
@@ -1083,7 +1308,7 @@ def predict_sanrentan(
                     * (score_map[b3] / total_boat_score)
                     * 1000.0
                 )
-                fav_score = round(prob_score + past_hits * w_combo, 2)
+                fav_score = round(prob_score + past_hits * 1.2, 2)
 
                 ranks_3 = [
                     race_ranks.get(b1, ""),
@@ -1253,6 +1478,12 @@ def _get_race_exhibits_dict(venue: str, race_no: int) -> Dict[str, Optional[floa
     return {str(b_no): _parse_float_or_none(r_map.get(b_no, "")) for b_no in range(1, 7)}
 
 
+def _get_race_winrates_dict(venue: str, race_no: int) -> Dict[str, Optional[float]]:
+    w_cache = _ensure_venue_winrate_cache(venue)
+    r_map = w_cache.get(race_no, {})
+    return {str(b_no): _parse_float_or_none(r_map.get(b_no, "")) for b_no in range(1, 7)}
+
+
 def build_hit_summary_df(
     venue: str,
     stats_df: pd.DataFrame,
@@ -1278,6 +1509,7 @@ def build_hit_summary_df(
             target_race_idx=r_idx,
             race_motors=_get_race_motors_dict(venue, r_no),
             race_exhibits=_get_race_exhibits_dict(venue, r_no),
+            race_winrates=_get_race_winrates_dict(venue, r_no),
             motor_ascending=motor_ascending,
         )
         hit = judge_race_hit(norm_actual, fav_r, mid_r, hole_r)
@@ -1411,6 +1643,7 @@ components.html(
                 const isMotorOrExhibit =
                     aria.includes("モーター") ||
                     aria.includes("展示") ||
+                    aria.includes("勝率") ||
                     ph.includes("6.72") ||
                     ph.includes("例: 24");
 
@@ -1591,6 +1824,7 @@ def _build_venue_draft_payload(
     race_inputs: List[str],
 ) -> Dict[str, object]:
     m_cache, e_cache = _ensure_venue_motor_exhibit_cache(venue)
+    w_cache = _ensure_venue_winrate_cache(venue)
     return {
         "date": race_date,
         "bulk_ranks": bulk_ranks,
@@ -1600,6 +1834,7 @@ def _build_venue_draft_payload(
         },
         "motors": _cache_to_serialized_12x6(m_cache),
         "exhibits": _cache_to_serialized_12x6(e_cache),
+        "winrates": _cache_to_serialized_12x6(w_cache),
         "motor_ascending": _is_motor_ascending(venue),
     }
 
@@ -1703,6 +1938,7 @@ def clear_venue_draft_and_inputs(
 
     v_cache = _ensure_venue_rank_cache(safe_venue)
     m_cache, e_cache = _ensure_venue_motor_exhibit_cache(safe_venue)
+    w_cache = _ensure_venue_winrate_cache(safe_venue)
     res_cache = _ensure_race_results_cache(safe_venue)
 
     for r_no in range(1, 13):
@@ -1710,11 +1946,13 @@ def clear_venue_draft_and_inputs(
             v_cache[r_no][b_no] = ""
             m_cache[r_no][b_no] = ""
             e_cache[r_no][b_no] = ""
+            w_cache[r_no][b_no] = ""
 
             s_key = rank_pick_key(safe_venue, r_no, b_no)
             l_key = light_rank_pick_key(safe_venue, r_no, b_no)
             mn_key = motor_num_key(safe_venue, r_no, b_no)
             ex_key = exhibit_pick_key(safe_venue, r_no, b_no)
+            wr_key = winrate_num_key(safe_venue, r_no, b_no)
 
             if s_key in st.session_state:
                 st.session_state[s_key] = ""
@@ -1724,6 +1962,8 @@ def clear_venue_draft_and_inputs(
                 st.session_state[mn_key] = ""
             if ex_key in st.session_state:
                 st.session_state[ex_key] = ""
+            if wr_key in st.session_state:
+                st.session_state[wr_key] = ""
 
     st.session_state["bulk_ranks_text"] = ""
 
@@ -1750,6 +1990,72 @@ def clear_venue_draft_and_inputs(
     return ok_d, msg_d
 
 
+def merge_results_to_past_csv_and_clear_draft(
+    venue: str,
+    race_date: str,
+    race_inputs: List[str],
+    target_race_no: int = 1,
+    guest_id: Optional[str] = None,
+    push_github: bool = False,
+) -> Tuple[bool, str, int, int]:
+    safe_venue = venue if venue in VENUES else "常滑"
+    safe_date = str(race_date).strip() or pd.Timestamp.today().strftime("%Y-%m-%d")
+
+    past_df = load_past_df(safe_venue, guest_id=guest_id).copy()
+    existing_keys = set()
+    for _, row in past_df.iterrows():
+        d_v = str(row.get("date", "")).strip()
+        r_v = str(row.get("race_no", "")).strip()
+        c_v = normalize_sanrentan(row.get("sanrentan", ""))
+        if d_v and r_v and c_v:
+            existing_keys.add((d_v, r_v, c_v))
+
+    new_rows: List[Dict[str, str]] = []
+    skipped_dup = 0
+
+    for idx, raw_val in enumerate(race_inputs):
+        norm = normalize_sanrentan(raw_val)
+        if not norm:
+            continue
+        r_label = f"{idx + 1}R"
+        key = (safe_date, r_label, norm)
+        if key in existing_keys:
+            skipped_dup += 1
+            continue
+        existing_keys.add(key)
+        new_rows.append({
+            "date": safe_date,
+            "race_no": r_label,
+            "sanrentan": norm,
+            "raw_input": str(raw_val).strip(),
+        })
+
+    if not new_rows:
+        return False, "新規で反映できる有効な3連単データがありません（未入力または反映済み）。", 0, skipped_dup
+
+    updated_df = pd.concat([past_df, pd.DataFrame(new_rows)], ignore_index=True)
+    ok_csv, msg_csv = save_past_df(
+        safe_venue,
+        updated_df,
+        guest_id=guest_id,
+        push_github=push_github,
+    )
+    ok_clr, msg_clr = clear_venue_draft_and_inputs(
+        venue=safe_venue,
+        race_date=safe_date,
+        target_race_no=target_race_no,
+        push_github=push_github,
+        guest_id=guest_id,
+    )
+    dup_note = f"（重複スキップ: {skipped_dup}件）" if skipped_dup > 0 else ""
+    return (
+        ok_csv and ok_clr,
+        f"{msg_csv}{dup_note} / ドラフト初期化：{msg_clr}",
+        len(new_rows),
+        skipped_dup,
+    )
+
+
 def apply_venue_to_widgets(
     venue: str,
     fallback_date: str,
@@ -1763,8 +2069,10 @@ def apply_venue_to_widgets(
     st.session_state["bulk_ranks_text"] = b_ranks
 
     m_cache, e_cache = _ensure_venue_motor_exhibit_cache(venue)
+    w_cache = _ensure_venue_winrate_cache(venue)
     _apply_serialized_12x6_to_cache(m_cache, draft.get("motors", {}))  # type: ignore[arg-type]
     _apply_serialized_12x6_to_cache(e_cache, draft.get("exhibits", {}))  # type: ignore[arg-type]
+    _apply_serialized_12x6_to_cache(w_cache, draft.get("winrates", {}))  # type: ignore[arg-type]
 
     asc_flag = bool(draft.get("motor_ascending", True))
     st.session_state[motor_order_key(venue)] = (
@@ -1815,7 +2123,6 @@ if "_pending_page_switch" in st.session_state:
     if pending_p in PAGE_OPTIONS:
         st.session_state["active_page"] = pending_p
 # ==================== [3/4 END] ====================
-
 
 
 # ==================== [4/4 START] ====================
@@ -1894,22 +2201,33 @@ def reload_draft_from_github() -> Tuple[bool, str]:
     return True, f"GitHub から最新ドラフトを再読込しました（{rel_draft_path}）。"
 
 
-def render_bottom_page_switcher(suffix: str) -> None:
-    st.divider()
-    st.caption("ページ切替")
-    p_cols = st.columns(len(PAGE_OPTIONS))
-    cur_page = st.session_state.get("active_page", PAGE_OPTIONS[0])
-    for idx, p_name in enumerate(PAGE_OPTIONS):
-        with p_cols[idx]:
-            if st.button(
-                p_name,
-                key=f"bottom_page_{suffix}_{idx}",
-                type="primary" if p_name == cur_page else "secondary",
-                use_container_width=True,
-            ):
-                if p_name != cur_page:
-                    st.session_state["_pending_page_switch"] = p_name
-                    st.rerun()
+def render_page_grid_switcher(prefix: str) -> str:
+    current = st.session_state.get("active_page", PAGE_OPTIONS[0])
+    if current not in PAGE_OPTIONS:
+        current = PAGE_OPTIONS[0]
+
+    for row_start in (0, 2):
+        cols = st.columns(2, gap="small")
+        for idx_in_row in range(2):
+            p_idx = row_start + idx_in_row
+            page_name, short_label, hint = PAGE_META[p_idx]
+            is_active = current == page_name
+            lbl = f"▶ {short_label}" if is_active else short_label
+            with cols[idx_in_row]:
+                if st.button(
+                    lbl,
+                    key=f"page_grid_{prefix}_{p_idx}",
+                    type="primary" if is_active else "secondary",
+                    use_container_width=True,
+                    help=hint,
+                ):
+                    if page_name != current:
+                        st.session_state["_pending_page_switch"] = page_name
+                        st.rerun()
+
+    cur_info = next((m for m in PAGE_META if m[0] == current), PAGE_META[0])
+    st.caption(f"現在表示：**{cur_info[0]}**（{cur_info[2]}）")
+    return current
 
 
 st.title("🚤 競艇当てるくん")
@@ -1927,11 +2245,17 @@ elif is_guest_mode():
     )
 
 selected_venue = st.session_state["selected_venue"]
+race_date = str(st.session_state.get("race_date", default_today))
 
-st.caption(f"🏟️ 開催場選択（現在：{selected_venue}）")
-for row_start in range(0, len(VENUES), 3):
+active_venues_today = fetch_active_venues_for_date(race_date)
+venue_choices_shown = active_venues_today if active_venues_today else list(VENUES)
+if selected_venue not in venue_choices_shown:
+    venue_choices_shown = [selected_venue] + [v for v in venue_choices_shown if v != selected_venue]
+
+st.caption(f"🏟️ 開催中レース場選択（{race_date} ／ 現在：{selected_venue}）")
+for row_start in range(0, len(venue_choices_shown), 3):
     btn_cols = st.columns(3)
-    for idx, venue_name in enumerate(VENUES[row_start : row_start + 3]):
+    for idx, venue_name in enumerate(venue_choices_shown[row_start : row_start + 3]):
         with btn_cols[idx]:
             is_active = venue_name == selected_venue
             if st.button(
@@ -1942,21 +2266,27 @@ for row_start in range(0, len(VENUES), 3):
             ):
                 switch_venue(venue_name)
 
+with st.expander("📋 全24場から開催場を選ぶ", expanded=False):
+    for row_start in range(0, len(VENUES), 3):
+        all_cols = st.columns(3)
+        for idx, venue_name in enumerate(VENUES[row_start : row_start + 3]):
+            with all_cols[idx]:
+                if st.button(
+                    venue_name,
+                    key=f"all_venue_btn_{venue_name}",
+                    type="primary" if venue_name == selected_venue else "secondary",
+                    use_container_width=True,
+                ):
+                    switch_venue(venue_name)
+
 selected_venue = st.session_state["selected_venue"]
 past_df = load_past_df(selected_venue, guest_id=active_gid)
 v_cache = _ensure_venue_rank_cache(selected_venue)
 m_cache, e_cache = _ensure_venue_motor_exhibit_cache(selected_venue)
+w_cache = _ensure_venue_winrate_cache(selected_venue)
 race_inputs: List[str] = _get_current_race_inputs(selected_venue)
-race_date = str(st.session_state.get("race_date", default_today))
 
-page_mode = st.radio(
-    "表示ページ",
-    options=PAGE_OPTIONS,
-    horizontal=True,
-    key="active_page",
-    label_visibility="collapsed",
-)
-
+page_mode = render_page_grid_switcher("top")
 st.divider()
 
 if page_mode == "🎯 予想・入力":
@@ -2030,7 +2360,7 @@ if page_mode == "🎯 予想・入力":
         key=f"fetch_official_btn_{selected_venue}_{target_race_no}",
         use_container_width=True,
     ):
-        with st.spinner("公式サイトから級別・モーター・展示・結果を取得中..."):
+        with st.spinner("公式サイトから級別・勝率・モーター・展示・結果を取得中..."):
             ok_off, msg_off = fetch_and_apply_official_race(
                 venue=selected_venue,
                 race_date=race_date,
@@ -2041,35 +2371,74 @@ if page_mode == "🎯 予想・入力":
         st.session_state["last_official_fetch_msg"] = (ok_off, msg_off)
         st.rerun()
 
-    if st.button(
-        f"📥 {selected_venue}（{race_date}）の 1R〜12R をまとめて公式取得",
-        key=f"fetch_official_bulk_btn_{selected_venue}",
-        use_container_width=True,
-    ):
-        prog_bar = st.progress(0.0, text="1R〜12R の公式データを取得中...")
-
-        def _on_prog(cur_i: int, tot_i: int, status_txt: str) -> None:
-            ratio = min(1.0, max(0.0, (cur_i + 1) / max(1, tot_i)))
-            prog_bar.progress(ratio, text=status_txt)
-
-        ok_bulk, msg_bulk, detail_list = fetch_and_apply_official_races_bulk(
-            venue=selected_venue,
-            race_date=race_date,
-            race_nos=list(range(1, 13)),
-            guest_id=active_gid,
-            push_github=is_auto_github_push_enabled(),
-            progress_callback=_on_prog,
+    st.markdown("#### ⚡ 前半/後半 高速一括取得（ロック画面・中断対策：1Rごとに即時保存）")
+    opt_c1, opt_c2 = st.columns(2)
+    with opt_c1:
+        skip_filled_opt = st.checkbox(
+            "取得済みを飛ばす",
+            value=True,
+            key="fast_batch_skip_filled",
         )
-        st.session_state["last_official_fetch_msg"] = (ok_bulk, msg_bulk)
-        st.session_state["last_official_bulk_details"] = detail_list
-        st.rerun()
+    with opt_c2:
+        include_res_opt = st.checkbox(
+            "確定3連単結果も取得",
+            value=True,
+            key="fast_batch_include_res",
+        )
+
+    b_half1, b_half2 = st.columns(2)
+    with b_half1:
+        if st.button(
+            f"📥 {selected_venue} 1R〜6R 一括取得",
+            key=f"fetch_1_6_btn_{selected_venue}",
+            use_container_width=True,
+        ):
+            ok_n1, sum_1 = batch_fetch_race_range_fast(
+                venue=selected_venue,
+                race_date=race_date,
+                start_race=1,
+                end_race=6,
+                skip_already_filled=skip_filled_opt,
+                include_result=include_res_opt,
+                guest_id=active_gid,
+                push_github_on_finish=is_auto_github_push_enabled(),
+            )
+            st.session_state["last_official_fetch_msg"] = (
+                ok_n1 > 0,
+                f"{selected_venue} 1R〜6R：{ok_n1}レース取得・即時保存しました。",
+            )
+            st.session_state["last_official_bulk_details"] = sum_1
+            st.rerun()
+
+    with b_half2:
+        if st.button(
+            f"📥 {selected_venue} 7R〜12R 一括取得",
+            key=f"fetch_7_12_btn_{selected_venue}",
+            use_container_width=True,
+        ):
+            ok_n2, sum_2 = batch_fetch_race_range_fast(
+                venue=selected_venue,
+                race_date=race_date,
+                start_race=7,
+                end_race=12,
+                skip_already_filled=skip_filled_opt,
+                include_result=include_res_opt,
+                guest_id=active_gid,
+                push_github_on_finish=is_auto_github_push_enabled(),
+            )
+            st.session_state["last_official_fetch_msg"] = (
+                ok_n2 > 0,
+                f"{selected_venue} 7R〜12R：{ok_n2}レース取得・即時保存しました。",
+            )
+            st.session_state["last_official_bulk_details"] = sum_2
+            st.rerun()
 
     if "last_official_fetch_msg" in st.session_state:
         ok_f, msg_f = st.session_state["last_official_fetch_msg"]
         (st.success if ok_f else st.warning)(msg_f)
 
     if "last_official_bulk_details" in st.session_state and st.session_state["last_official_bulk_details"]:
-        with st.expander("📋 1R〜12R 一括取得の結果内訳", expanded=False):
+        with st.expander("📋 一括取得の結果内訳", expanded=False):
             st.write(" / ".join(st.session_state["last_official_bulk_details"]))
 
     st.subheader(f"🏅 選手ランク選択（{target_race_no}R・1〜6号艇）")
@@ -2161,7 +2530,7 @@ if page_mode == "🎯 予想・入力":
             )
             st.rerun()
 
-    with st.expander(f"⚙️ モーター番号・展示タイム入力（{target_race_no}R・任意）", expanded=False):
+    with st.expander(f"⚙️ 全国勝率・モーター番号・展示タイム入力（{target_race_no}R・任意）", expanded=False):
         st.radio(
             "モーター番号の順位基準",
             options=["番号が小さい順（昇順）", "番号が大きい順（降順）"],
@@ -2170,6 +2539,25 @@ if page_mode == "🎯 予想・入力":
         )
 
         me_changed = False
+
+        st.markdown("##### 全国勝率（1〜6号艇）")
+        for boat_row in ((1, 2), (3, 4), (5, 6)):
+            w_cols = st.columns(2)
+            for col_idx, boat_no in enumerate(boat_row):
+                wr_key = winrate_num_key(selected_venue, target_race_no, boat_no)
+                cur_w_cached = str(w_cache[target_race_no].get(boat_no, "")).strip()
+                if wr_key not in st.session_state:
+                    st.session_state[wr_key] = cur_w_cached
+
+                with w_cols[col_idx]:
+                    wr_val = st.text_input(
+                        f"{boat_no}号艇 全国勝率",
+                        key=wr_key,
+                        placeholder="例: 6.42",
+                    ).strip()
+                if wr_val != cur_w_cached:
+                    w_cache[target_race_no][boat_no] = wr_val
+                    me_changed = True
 
         st.markdown("##### モーター番号（1〜6号艇）")
         for boat_row in ((1, 2), (3, 4), (5, 6)):
@@ -2218,6 +2606,7 @@ if page_mode == "🎯 予想・入力":
     motor_ascending = _is_motor_ascending(selected_venue)
     current_race_motors: Dict[str, object] = _get_race_motors_dict(selected_venue, target_race_no)
     current_race_exhibits: Dict[str, Optional[float]] = _get_race_exhibits_dict(selected_venue, target_race_no)
+    current_race_winrates: Dict[str, Optional[float]] = _get_race_winrates_dict(selected_venue, target_race_no)
     parsed_race_ranks = cache_to_matrix(selected_venue)
     st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(selected_venue)
     stats_df, combo_cnt = compute_stats(past_df)
@@ -2230,10 +2619,11 @@ if page_mode == "🎯 予想・入力":
         target_race_idx=target_race_idx,
         race_motors=current_race_motors,
         race_exhibits=current_race_exhibits,
+        race_winrates=current_race_winrates,
         motor_ascending=motor_ascending,
     )
 
-    st.subheader(f"🔎 予想プレビュー：{selected_venue} {target_race_no}R（本命3点・中穴3点・大穴3点）")
+    st.subheader(f"🔎 予想プレビュー：{selected_venue} {target_race_no}R（勝率3:ランク2:枠2:モーター1:展示1:流れ1）")
     col_p1, col_p2, col_p3 = st.columns(3)
     with col_p1:
         st.markdown(f"#### 🎯 本命3点（{target_race_no}R）")
@@ -2273,7 +2663,7 @@ if page_mode == "🎯 予想・入力":
         st.session_state["_pending_page_switch"] = "🏁 結果・判定"
         st.rerun()
 
-    render_bottom_page_switcher("predict")
+    render_page_grid_switcher("bottom_predict")
 
 elif page_mode == "🏁 結果・判定":
     target_race_no = int(st.session_state["target_race_no"])
@@ -2296,6 +2686,7 @@ elif page_mode == "🏁 結果・判定":
     motor_ascending = _is_motor_ascending(selected_venue)
     current_race_motors: Dict[str, object] = _get_race_motors_dict(selected_venue, target_race_no)
     current_race_exhibits: Dict[str, Optional[float]] = _get_race_exhibits_dict(selected_venue, target_race_no)
+    current_race_winrates: Dict[str, Optional[float]] = _get_race_winrates_dict(selected_venue, target_race_no)
     parsed_race_ranks = cache_to_matrix(selected_venue)
     stats_df, combo_cnt = compute_stats(past_df)
 
@@ -2307,6 +2698,7 @@ elif page_mode == "🏁 結果・判定":
         target_race_idx=target_race_idx,
         race_motors=current_race_motors,
         race_exhibits=current_race_exhibits,
+        race_winrates=current_race_winrates,
         motor_ascending=motor_ascending,
     )
 
@@ -2341,20 +2733,6 @@ elif page_mode == "🏁 結果・判定":
                 push_github=is_auto_github_push_enabled(),
             )
         st.session_state["last_official_result_msg"] = (ok_res_off, msg_res_off)
-        if ok_res_off:
-            past_df = load_past_df(selected_venue, guest_id=active_gid)
-            race_inputs = _get_current_race_inputs(selected_venue)
-            stats_df, combo_cnt = compute_stats(past_df)
-            favorites, mid_horses, dark_horses = predict_sanrentan(
-                stats_df=stats_df,
-                combo_cnt=combo_cnt,
-                race_inputs=race_inputs,
-                parsed_race_ranks=parsed_race_ranks,
-                target_race_idx=target_race_idx,
-                race_motors=current_race_motors,
-                race_exhibits=current_race_exhibits,
-                motor_ascending=motor_ascending,
-            )
         st.rerun()
 
     if "last_official_result_msg" in st.session_state:
@@ -2394,18 +2772,7 @@ elif page_mode == "🏁 結果・判定":
         )
         if did_save:
             st.session_state["last_auto_save_msg"] = (ok_auto, msg_auto)
-            past_df = load_past_df(selected_venue, guest_id=active_gid)
-            stats_df, combo_cnt = compute_stats(past_df)
-            favorites, mid_horses, dark_horses = predict_sanrentan(
-                stats_df=stats_df,
-                combo_cnt=combo_cnt,
-                race_inputs=race_inputs,
-                parsed_race_ranks=parsed_race_ranks,
-                target_race_idx=target_race_idx,
-                race_motors=current_race_motors,
-                race_exhibits=current_race_exhibits,
-                motor_ascending=motor_ascending,
-            )
+            st.rerun()
 
     if "last_auto_save_msg" in st.session_state:
         ok_a, msg_a = st.session_state["last_auto_save_msg"]
@@ -2487,7 +2854,7 @@ elif page_mode == "🏁 結果・判定":
     else:
         st.caption("結果が入力されたレースの的中・不的中一覧がここに表示されます。")
 
-    render_bottom_page_switcher("result")
+    render_page_grid_switcher("bottom_result")
 
 elif page_mode == "📊 成績・グラフ":
     stats_df, _ = compute_stats(past_df)
@@ -2532,7 +2899,7 @@ elif page_mode == "📊 成績・グラフ":
     else:
         st.info("過去データが蓄積されると、艇番別の着順グラフと3連率グラフが表示されます。")
 
-    render_bottom_page_switcher("stats")
+    render_page_grid_switcher("bottom_stats")
 
 else:
     st.subheader(f"☁️ {selected_venue} ドラフト同期・過去データ管理")
@@ -2684,50 +3051,40 @@ else:
         st.dataframe(past_df, use_container_width=True)
 
     st.divider()
-    st.subheader("➕ r1〜r12 まとめ反映＆ドラフト初期化")
-    if st.button("➕ r1〜r12 を過去データにまとめて反映しドラフトをクリア", type="primary"):
-        new_rows = []
-        for idx, raw_val in enumerate(race_inputs):
-            norm = normalize_sanrentan(raw_val)
-            if norm:
-                new_rows.append({
-                    "date": race_date,
-                    "race_no": f"{idx + 1}R",
-                    "sanrentan": norm,
-                    "raw_input": raw_val.strip(),
-                })
+    st.subheader("➕ r1〜r12 まとめ反映＆ドラフト初期化（重複防止つき）")
+    ready_labels = [
+        f"{idx + 1}R({normalize_sanrentan(val)})"
+        for idx, val in enumerate(race_inputs)
+        if normalize_sanrentan(val)
+    ]
+    if ready_labels:
+        st.caption(f"反映対象（{len(ready_labels)}件）：" + " / ".join(ready_labels))
+    else:
+        st.caption("現在、有効な3連単結果（例: 1-2-3）が入力されているレースはありません。")
 
-        if not new_rows:
-            st.warning("有効な3連単データ（例: 1-2-3 または 123）が1件も入力されていません。")
-        else:
-            updated_df = pd.concat([past_df, pd.DataFrame(new_rows)], ignore_index=True)
-            push_gh = can_write_github_target()
-            ok_csv, msg_csv = save_past_df(
-                selected_venue,
-                updated_df,
-                guest_id=active_gid,
-                push_github=push_gh,
-            )
-            ok_clr, msg_clr = clear_venue_draft_and_inputs(
-                venue=selected_venue,
-                race_date=race_date,
-                target_race_no=int(st.session_state.get("target_race_no", 1)),
-                push_github=push_gh,
-                guest_id=active_gid,
-            )
-            st.session_state["last_save_status"] = (
-                ok_csv and ok_clr,
-                f"{msg_csv} / ドラフト初期化：{msg_clr}",
-                len(new_rows),
-            )
-            st.rerun()
+    if st.button(
+        f"➕ 確定結果（{len(ready_labels)}件）を過去データにまとめて反映しドラフトをクリア",
+        type="primary",
+        disabled=(len(ready_labels) == 0),
+        key="merge_clear_btn",
+    ):
+        ok_m, msg_m, added_n, _ = merge_results_to_past_csv_and_clear_draft(
+            venue=selected_venue,
+            race_date=race_date,
+            race_inputs=race_inputs,
+            target_race_no=int(st.session_state.get("target_race_no", 1)),
+            guest_id=active_gid,
+            push_github=can_write_github_target(),
+        )
+        st.session_state["last_save_status"] = (ok_m, msg_m, added_n)
+        st.rerun()
 
     if "last_save_status" in st.session_state:
         ok, msg, added_cnt = st.session_state["last_save_status"]
         if ok:
             st.success(f"{added_cnt}件を過去データに反映し、ドラフトを空にしました。{msg}")
         else:
-            st.error(f"{added_cnt}件を反映しましたが、保存・同期で問題が起きました：{msg}")
+            st.warning(f"{msg}")
 
-    render_bottom_page_switcher("data")
+    render_page_grid_switcher("bottom_data")
 # ==================== [4/4 END] ====================
