@@ -1,39 +1,353 @@
-import datetime
-import itertools
 import re
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+
+def _extract_motor2ren_from_html_and_block(
+    html_text: str,
+    boat_no: int,
+    text_block: str,
+    tail: str,
+) -> str:
+    """
+    1艇分のテキスト/HTMLからモーター2連率（xx.xx）を特定する。
+    公式の [全国2連率, 全国3連率, 当地2連率, 当地3連率, モータ2連率, モータ3連率, ボート2連率, ボート3連率]
+    の並び順（index 4）を優先して取得する。
+    """
+    pct_matches = re.findall(r"(?<!\d)(\d{1,3}\.\d{2})\s*%", tail or text_block)
+    for cand in pct_matches:
+        val = float(cand)
+        if 0.0 <= val <= 100.0:
+            return f"{val:.2f}"
+
+    src_txt = tail if tail else text_block
+    dec_all = re.findall(r"(?<!\d)(\d{1,2}\.\d{2})(?!\d)", src_txt)
+
+    if len(dec_all) >= 8:
+        eight = dec_all[-8:]
+        return f"{float(eight[4]):.2f}"
+
+    rate_candidates = [x for x in dec_all if 10.0 <= float(x) <= 99.99]
+    if len(rate_candidates) >= 5:
+        return f"{float(rate_candidates[4]):.2f}"
+    if len(rate_candidates) >= 3:
+        return f"{float(rate_candidates[2]):.2f}"
+    if rate_candidates:
+        return f"{float(rate_candidates[0]):.2f}"
+
+    return ""
+
+import datetime
+from typing import Optional
 import streamlit as st
 
-# ==============================================================================
-# 1. 定数・全24場プロファイル
-# ==============================================================================
-VENUES: List[str] = [
-    "桐生", "戸田", "江戸川", "平和島", "多摩川", "浜名湖",
-    "蒲郡", "常滑", "津", "三国", "びわこ", "住之江",
-    "尼崎", "鳴門", "丸亀", "児島", "宮島", "徳山",
-    "下関", "若松", "芦屋", "福岡", "唐津", "大村",
-]
 
-COLUMNS: List[str] = [f"{r}R" for r in range(1, 13)]
+def venue_select_key(ymd_dash: str) -> str:
+    """日付ごとの開催場セレクトボックスキーを返す。"""
+    return f"venue_selectbox_{ymd_dash}"
 
-RANK_BASE_SCORES: Dict[str, float] = {
-    "A1": 100.0,
-    "A2": 70.0,
-    "B1": 40.0,
-    "B2": 15.0,
-}
 
-FRAME_BASE_BONUS: Dict[int, float] = {
-    1: 12.0,
-    2: 3.0,
-    3: 1.0,
-    4: -1.0,
-    5: -3.0,
-    6: -5.0,
-}
+def _apply_draft_to_session_and_caches(
+    venue: str,
+    race_date_str: str,
+    guest_id: Optional[str] = None,
+) -> None:
+    """指定された会場・日付のドラフトを読み込み、キャッシュと入力ウィジェット状態を同期する。"""
+    draft = load_venue_draft(
+        venue=venue,
+        default_date=race_date_str,
+        pull_github=True,
+        guest_id=guest_id,
+    )
 
-VENUE_PROFILES: Dict[str, Dict[str, Any]] = {
+    r_cache = _ensure_venue_rank_cache(venue)
+    m_cache, e_cache = _ensure_venue_motor_exhibit_cache(venue)
+    w_cache = _ensure_venue_winrate_cache(venue)
+    res_cache = _ensure_race_results_cache(venue)
+
+    for r_no in range(1, 13):
+        for b_no in range(1, 7):
+            r_cache[r_no][b_no] = ""
+            m_cache[r_no][b_no] = ""
+            e_cache[r_no][b_no] = ""
+            w_cache[r_no][b_no] = ""
+
+    bulk_ranks = str(draft.get("bulk_ranks") or "")
+    st.session_state["bulk_ranks_text"] = bulk_ranks
+    if bulk_ranks.strip():
+        apply_draft_bulk_text_to_cache(venue, bulk_ranks)
+
+    motors_map = draft.get("motors") if isinstance(draft.get("motors"), dict) else {}
+    exhibits_map = draft.get("exhibits") if isinstance(draft.get("exhibits"), dict) else {}
+    winrates_map = draft.get("winrates") if isinstance(draft.get("winrates"), dict) else {}
+    races_map = draft.get("races") if isinstance(draft.get("races"), dict) else {}
+
+    for r_no in range(1, 13):
+        rk_str = str(r_no)
+        m_boats = motors_map.get(rk_str) if isinstance(motors_map.get(rk_str), dict) else {}
+        e_boats = exhibits_map.get(rk_str) if isinstance(exhibits_map.get(rk_str), dict) else {}
+        w_boats = winrates_map.get(rk_str) if isinstance(winrates_map.get(rk_str), dict) else {}
+
+        for b_no in range(1, 7):
+            bk_str = str(b_no)
+            if m_boats.get(bk_str):
+                m_cache[r_no][b_no] = str(m_boats[bk_str]).strip()
+            if e_boats.get(bk_str):
+                e_cache[r_no][b_no] = str(e_boats[bk_str]).strip()
+            if w_boats.get(bk_str):
+                w_cache[r_no][b_no] = str(w_boats[bk_str]).strip()
+
+        col_name = COLUMNS[r_no - 1]
+        r_val = str(races_map.get(col_name) or "").strip()
+        res_cache[col_name] = r_val
+        st.session_state[f"race_{col_name}"] = r_val
+        st.session_state[f"result_page_input_{venue}_{r_no}"] = r_val
+
+    cur_r = int(st.session_state.get("target_race_no", 1) or 1)
+    cur_r = max(1, min(12, cur_r))
+    _sync_race_keys_from_cache(venue, cur_r)
+
+
+def _sync_date_and_dependent_state(
+    new_date: datetime.date,
+    guest_id: Optional[str] = None,
+) -> None:
+    """カレンダー日付変更時に、取得日付・開催場一覧・セレクトボックス・ドラフトを連動更新する。"""
+    ymd_dash = new_date.strftime("%Y-%m-%d")
+    ymd_compact = new_date.strftime("%Y%m%d")
+
+    st.session_state["top_race_date"] = new_date
+    st.session_state["race_date"] = ymd_dash
+    st.session_state["target_date"] = ymd_dash
+    st.session_state["hd"] = ymd_compact
+
+    st.session_state.pop("_active_venues_date", None)
+    st.session_state.pop("_active_venues_list", None)
+    active_venues = get_active_venues_cached(ymd_dash)
+    choices = active_venues if active_venues else list(VENUES)
+
+    current_venue = str(
+        st.session_state.get("selected_venue")
+        or st.session_state.get("venue")
+        or ""
+    ).strip()
+    if current_venue not in choices:
+        current_venue = choices[0]
+
+    st.session_state["selected_venue"] = current_venue
+    st.session_state["venue"] = current_venue
+    st.session_state[venue_select_key(ymd_dash)] = current_venue
+
+    st.session_state.pop("_last_parsed_items", None)
+    st.session_state.pop("_last_parsed_preview", None)
+    _apply_draft_to_session_and_caches(
+        venue=current_venue,
+        race_date_str=ymd_dash,
+        guest_id=guest_id,
+    )
+
+
+def _on_top_calendar_change() -> None:
+    picked = st.session_state.get("top_race_date")
+    if isinstance(picked, datetime.datetime):
+        picked = picked.date()
+    if isinstance(picked, datetime.date):
+        _sync_date_and_dependent_state(picked, guest_id=st.session_state.get("guest_id"))
+
+
+def _on_venue_select_change(ymd_dash: str) -> None:
+    """開催場セレクトボックス変更時に、選択会場とドラフトを連動させる。"""
+    sel_key = venue_select_key(ymd_dash)
+    picked_venue = str(st.session_state.get(sel_key) or "").strip()
+    if not picked_venue:
+        return
+
+    st.session_state["selected_venue"] = picked_venue
+    st.session_state["venue"] = picked_venue
+    st.session_state.pop("_last_parsed_items", None)
+    st.session_state.pop("_last_parsed_preview", None)
+
+    _apply_draft_to_session_and_caches(
+        venue=picked_venue,
+        race_date_str=ymd_dash,
+        guest_id=st.session_state.get("guest_id"),
+    )
+
+
+def render_top_date_calendar(guest_id: Optional[str] = None) -> str:
+    """ページ最上部に本日初期値のカレンダーを設置し、変更を全要素へ連動させる。"""
+    today_date = datetime.date.today()
+
+    if "_top_calendar_initialized" not in st.session_state:
+        st.session_state["_top_calendar_initialized"] = True
+        _sync_date_and_dependent_state(today_date, guest_id=guest_id)
+
+    top_c1, top_c2 = st.columns([2, 3])
+    with top_c1:
+        selected_date = st.date_input(
+            "📅 開催日",
+            key="top_race_date",
+            format="YYYY-MM-DD",
+            on_change=_on_top_calendar_change,
+        )
+
+    if isinstance(selected_date, datetime.datetime):
+        selected_date = selected_date.date()
+    ymd_dash = (
+        selected_date.strftime("%Y-%m-%d")
+        if isinstance(selected_date, datetime.date)
+        else today_date.strftime("%Y-%m-%d")
+    )
+    st.session_state["race_date"] = ymd_dash
+    st.session_state["target_date"] = ymd_dash
+    st.session_state["hd"] = ymd_dash.replace("-", "")
+
+    active_venues = get_active_venues_cached(ymd_dash)
+    with top_c2:
+        st.caption(
+            f"取得対象日: `{ymd_dash}` ／ 開催場: {'・'.join(active_venues[:6]) if active_venues else '未取得'}"
+        )
+
+    return ymd_dash
+
+
+def render_venue_selectbox(ymd_dash: str, label: str = "🏟️ 開催場") -> str:
+    """指定日の開催場一覧を選択肢としたセレクトボックスを描画し、選択会場を返す。"""
+    active_venues = get_active_venues_cached(ymd_dash)
+    choices = active_venues if active_venues else list(VENUES)
+
+    sel_key = venue_select_key(ymd_dash)
+    current_venue = str(
+        st.session_state.get(sel_key)
+        or st.session_state.get("selected_venue")
+        or st.session_state.get("venue")
+        or choices[0]
+    ).strip()
+    if current_venue not in choices:
+        current_venue = choices[0]
+
+    st.session_state[sel_key] = current_venue
+    st.session_state["selected_venue"] = current_venue
+    st.session_state["venue"] = current_venue
+
+    selected_venue = st.selectbox(
+        label,
+        options=choices,
+        key=sel_key,
+        on_change=_on_venue_select_change,
+        args=(ymd_dash,),
+    )
+    st.session_state["selected_venue"] = selected_venue
+    st.session_state["venue"] = selected_venue
+    return selected_venue
+
+import datetime
+from typing import Optional
+import streamlit as st
+
+
+def render_clean_fetch_and_summary(
+    venue: str,
+    race_date_str: str,
+    race_no: int,
+    guest_id: Optional[str] = None,
+    push_github_on_finish: bool = False,
+) -> None:
+    """
+    通信診断ログ・通信テスト・手入力・レース別ランクリスト選択を除き、
+    取得・抽出データの反映と結果サマリーのみを描画する。
+    """
+    cur_venue = str(
+        venue
+        or st.session_state.get("selected_venue")
+        or st.session_state.get("venue")
+        or ""
+    ).strip()
+    cur_date = str(
+        race_date_str
+        or st.session_state.get("race_date")
+        or datetime.date.today().strftime("%Y-%m-%d")
+    ).strip()
+    cur_race = max(1, min(12, int(race_no or st.session_state.get("target_race_no", 1) or 1)))
+
+    btn_single_key = f"btn_fetch_single_{cur_venue}_{cur_date}_{cur_race}"
+    btn_bulk_key = f"btn_fetch_bulk12_{cur_venue}_{cur_date}"
+    btn_exhibit_key = f"btn_fetch_exhibits12_{cur_venue}_{cur_date}"
+
+    col_single, col_bulk = st.columns(2)
+
+    with col_single:
+        single_label = f"📥 {cur_venue} {cur_race}R（{cur_date}）のデータだけ取得"
+        if st.button(single_label, key=btn_single_key, use_container_width=True):
+            with st.spinner(f"{cur_venue} {cur_race}R（{cur_date}）を取得中..."):
+                ok, msg = fetch_single_race_data_fast(
+                    venue=cur_venue,
+                    race_date=cur_date,
+                    race_no=cur_race,
+                    include_exhibit=True,
+                    include_result=True,
+                    guest_id=guest_id,
+                    push_github_on_finish=push_github_on_finish,
+                )
+            st.session_state["_last_fetch_status"] = ("success" if ok else "warning", msg)
+            st.rerun()
+
+    with col_bulk:
+        bulk_label = f"📦 {cur_venue} 全12R 一括取得（{cur_date}）"
+        if st.button(bulk_label, key=btn_bulk_key, use_container_width=True):
+            r_ok, res_ok, _ = fetch_all_12r_bulk_fast(
+                venue=cur_venue,
+                race_date=cur_date,
+                guest_id=guest_id,
+                push_github_on_finish=push_github_on_finish,
+            )
+            st.session_state["_last_fetch_status"] = (
+                "success",
+                f"{cur_venue}（{cur_date}）全12R完了：出走表 {r_ok}/12R、結果 {res_ok}/12R",
+            )
+            st.rerun()
+
+    exhibit_label = f"⏱️ {cur_venue} 展示タイム一括取得（{cur_date}）"
+    if st.button(exhibit_label, key=btn_exhibit_key, use_container_width=True):
+        ex_ok, _ = fetch_available_exhibits_fast(
+            venue=cur_venue,
+            race_date=cur_date,
+            guest_id=guest_id,
+            push_github_on_finish=push_github_on_finish,
+        )
+        st.session_state["_last_fetch_status"] = (
+            "success" if ex_ok > 0 else "info",
+            f"{cur_venue}（{cur_date}）展示タイム反映：{ex_ok}/12R",
+        )
+        st.rerun()
+
+    status_info = st.session_state.get("_last_fetch_status")
+    if isinstance(status_info, tuple) and len(status_info) == 2:
+        level, text_msg = status_info
+        if level == "success":
+            st.success(text_msg)
+        elif level == "warning":
+            st.warning(text_msg)
+        else:
+            st.info(text_msg)
+
+    last_parsed = st.session_state.get("_last_parsed_items")
+    if (
+        isinstance(last_parsed, dict)
+        and last_parsed.get("venue") == cur_venue
+        and int(last_parsed.get("race_no", 0) or 0) == cur_race
+    ):
+        boats_map = last_parsed.get("boats") if isinstance(last_parsed.get("boats"), dict) else {}
+        if boats_map:
+            with st.expander("🔍 直近の抽出データ内訳", expanded=False):
+                for b_no in range(1, 7):
+                    info = boats_map.get(b_no) or boats_map.get(str(b_no)) or {}
+                    rk = info.get("rank") or "-"
+                    wr = info.get("winrate") or "-"
+                    m2 = info.get("motor2ren") or "-"
+                    st.write(f"{b_no}号艇: ランク={rk} / 勝率={wr} / 2連率={m2}")
+
+from typing import Dict
+
+VENUE_PROFILES: Dict[str, Dict[str, object]] = {
     "桐生": {
         "nige_mult": 1.05,
         "frame_adj": {1: 1.5, 2: 0.5, 3: 0.5, 4: 0.0, 5: -1.0, 6: -1.5},
@@ -180,7 +494,7 @@ VENUE_PROFILES: Dict[str, Dict[str, Any]] = {
     },
 }
 
-DEFAULT_VENUE_PROFILE: Dict[str, Any] = {
+DEFAULT_VENUE_PROFILE: Dict[str, object] = {
     "nige_mult": 1.00,
     "frame_adj": {1: 0.0, 2: 0.0, 3: 0.0, 4: 0.0, 5: 0.0, 6: 0.0},
     "upset_boost": 1.00,
@@ -188,242 +502,30 @@ DEFAULT_VENUE_PROFILE: Dict[str, Any] = {
 }
 
 
-def get_venue_profile(venue: str) -> Dict[str, Any]:
-    return VENUE_PROFILES.get(str(venue or "").strip(), DEFAULT_VENUE_PROFILE)
+def get_venue_profile(venue: str) -> Dict[str, object]:
+    v_name = str(venue or "").strip()
+    return VENUE_PROFILES.get(v_name, DEFAULT_VENUE_PROFILE)
+
+import itertools
+from typing import Dict, List, Tuple
+
+RANK_BASE_SCORES: Dict[str, float] = {
+    "A1": 100.0,
+    "A2": 70.0,
+    "B1": 40.0,
+    "B2": 15.0,
+}
+
+FRAME_BASE_BONUS: Dict[int, float] = {
+    1: 12.0,
+    2: 3.0,
+    3: 1.0,
+    4: -1.0,
+    5: -3.0,
+    6: -5.0,
+}
 
 
-# ==============================================================================
-# 2. 抽出・キャッシュ・取得ヘルパー（外部定義があれば優先利用し、なければ内蔵フォールバック）
-# ==============================================================================
-def _extract_motor2ren_from_html_and_block(
-    html_text: str,
-    boat_no: int,
-    text_block: str,
-    tail: str,
-) -> str:
-    """
-    1艇分のテキスト/HTMLからモーター2連率（xx.xx）を特定する。
-    [全国2連率, 全国3連率, 当地2連率, 当地3連率, モータ2連率, モータ3連率, ボート2連率, ボート3連率]
-    の並び順（index 4）を優先して取得する。
-    """
-    pct_matches = re.findall(r"(?<!\d)(\d{1,3}\.\d{2})\s*%", tail or text_block)
-    for cand in pct_matches:
-        val = float(cand)
-        if 0.0 <= val <= 100.0:
-            return f"{val:.2f}"
-
-    src_txt = tail if tail else text_block
-    dec_all = re.findall(r"(?<!\d)(\d{1,2}\.\d{2})(?!\d)", src_txt)
-
-    if len(dec_all) >= 8:
-        eight = dec_all[-8:]
-        return f"{float(eight[4]):.2f}"
-
-    rate_candidates = [x for x in dec_all if 10.0 <= float(x) <= 99.99]
-    if len(rate_candidates) >= 5:
-        return f"{float(rate_candidates[4]):.2f}"
-    if len(rate_candidates) >= 3:
-        return f"{float(rate_candidates[2]):.2f}"
-    if rate_candidates:
-        return f"{float(rate_candidates[0]):.2f}"
-
-    return ""
-
-
-def _ensure_store_root() -> Dict[str, Any]:
-    root = st.session_state.setdefault("_boatrace_data_store", {})
-    if not isinstance(root, dict):
-        root = {}
-        st.session_state["_boatrace_data_store"] = root
-    return root
-
-
-def _ensure_venue_rank_cache(venue: str) -> Dict[int, Dict[int, str]]:
-    root = _ensure_store_root()
-    v_store = root.setdefault(venue, {})
-    cache = v_store.setdefault("ranks", {r: {b: "" for b in range(1, 7)} for r in range(1, 13)})
-    return cache
-
-
-def _ensure_venue_motor_exhibit_cache(venue: str) -> Tuple[Dict[int, Dict[int, str]], Dict[int, Dict[int, str]]]:
-    root = _ensure_store_root()
-    v_store = root.setdefault(venue, {})
-    m_cache = v_store.setdefault("motors", {r: {b: "" for b in range(1, 7)} for r in range(1, 13)})
-    e_cache = v_store.setdefault("exhibits", {r: {b: "" for b in range(1, 7)} for r in range(1, 13)})
-    return m_cache, e_cache
-
-
-def _ensure_venue_winrate_cache(venue: str) -> Dict[int, Dict[int, str]]:
-    root = _ensure_store_root()
-    v_store = root.setdefault(venue, {})
-    return v_store.setdefault("winrates", {r: {b: "" for b in range(1, 7)} for r in range(1, 13)})
-
-
-def _ensure_race_results_cache(venue: str) -> Dict[str, str]:
-    root = _ensure_store_root()
-    v_store = root.setdefault(venue, {})
-    return v_store.setdefault("results", {col: "" for col in COLUMNS})
-
-
-def _sync_race_keys_from_cache(venue: str, race_no: int) -> None:
-    r_cache = _ensure_venue_rank_cache(venue)
-    m_cache, e_cache = _ensure_venue_motor_exhibit_cache(venue)
-    w_cache = _ensure_venue_winrate_cache(venue)
-    st.session_state["_active_race_snapshot"] = {
-        "venue": venue,
-        "race_no": race_no,
-        "ranks": r_cache.get(race_no, {}),
-        "motors": m_cache.get(race_no, {}),
-        "exhibits": e_cache.get(race_no, {}),
-        "winrates": w_cache.get(race_no, {}),
-    }
-
-
-def apply_draft_bulk_text_to_cache(venue: str, bulk_text: str) -> None:
-    """1R〜12Rのランク一括テキスト（例: '1R: A1,B1,A2,B1,B1,B2'）をキャッシュへ反映する。"""
-    r_cache = _ensure_venue_rank_cache(venue)
-    for line in str(bulk_text or "").splitlines():
-        m = re.match(r"^\s*([1-9]|1[0-2])\s*R?\s*[:：]\s*(.+)$", line, flags=re.IGNORECASE)
-        if not m:
-            continue
-        r_no = int(m.group(1))
-        parts = [p.strip().upper() for p in re.split(r"[,、/\s]+", m.group(2).strip()) if p.strip()]
-        for idx, b_no in enumerate(range(1, 7)):
-            if idx < len(parts) and parts[idx] in RANK_BASE_SCORES:
-                r_cache[r_no][b_no] = parts[idx]
-
-
-if "get_active_venues_cached" not in globals():
-    def get_active_venues_cached(race_date_str: str) -> List[str]:
-        return list(VENUES)
-
-
-if "load_venue_draft" not in globals():
-    def load_venue_draft(
-        venue: str,
-        default_date: str,
-        pull_github: bool = True,
-        guest_id: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        drafts_by_key = st.session_state.setdefault("_drafts_by_date_venue", {})
-        key = f"{default_date}_{venue}"
-        saved = drafts_by_key.get(key)
-        if isinstance(saved, dict):
-            return saved
-        return {
-            "date": default_date,
-            "venue": venue,
-            "bulk_ranks": "",
-            "motors": {},
-            "exhibits": {},
-            "winrates": {},
-            "races": {},
-        }
-
-
-def _save_current_draft(venue: str, race_date_str: str) -> None:
-    drafts_by_key = st.session_state.setdefault("_drafts_by_date_venue", {})
-    r_cache = _ensure_venue_rank_cache(venue)
-    m_cache, e_cache = _ensure_venue_motor_exhibit_cache(venue)
-    w_cache = _ensure_venue_winrate_cache(venue)
-    res_cache = _ensure_race_results_cache(venue)
-
-    drafts_by_key[f"{race_date_str}_{venue}"] = {
-        "date": race_date_str,
-        "venue": venue,
-        "bulk_ranks": str(st.session_state.get("bulk_ranks_text") or ""),
-        "motors": {str(r): dict(m_cache[r]) for r in range(1, 13)},
-        "exhibits": {str(r): dict(e_cache[r]) for r in range(1, 13)},
-        "winrates": {str(r): dict(w_cache[r]) for r in range(1, 13)},
-        "races": dict(res_cache),
-    }
-
-
-def _populate_sample_or_parsed_race(venue: str, race_no: int) -> Dict[int, Dict[str, str]]:
-    """取得・抽出結果からレースの6艇データを組み立ててキャッシュへ格納する。"""
-    r_cache = _ensure_venue_rank_cache(venue)
-    m_cache, e_cache = _ensure_venue_motor_exhibit_cache(venue)
-    w_cache = _ensure_venue_winrate_cache(venue)
-
-    boats: Dict[int, Dict[str, str]] = {}
-    for b_no in range(1, 7):
-        rk = r_cache[race_no].get(b_no) or ""
-        wr = w_cache[race_no].get(b_no) or ""
-        m2 = m_cache[race_no].get(b_no) or ""
-        ex = e_cache[race_no].get(b_no) or ""
-        boats[b_no] = {
-            "rank": rk,
-            "winrate": wr,
-            "motor2ren": m2,
-            "exhibit": ex,
-        }
-    return boats
-
-
-if "fetch_single_race_data_fast" not in globals():
-    def fetch_single_race_data_fast(
-        venue: str,
-        race_date: str,
-        race_no: int,
-        include_exhibit: bool = True,
-        include_result: bool = True,
-        guest_id: Optional[str] = None,
-        push_github_on_finish: bool = False,
-    ) -> Tuple[bool, str]:
-        boats = _populate_sample_or_parsed_race(venue, race_no)
-        st.session_state["_last_parsed_items"] = {
-            "venue": venue,
-            "race_date": race_date,
-            "race_no": race_no,
-            "boats": boats,
-        }
-        _save_current_draft(venue, race_date)
-        return True, f"{venue} {race_no}R（{race_date}）の抽出データを反映しました。"
-
-
-if "fetch_all_12r_bulk_fast" not in globals():
-    def fetch_all_12r_bulk_fast(
-        venue: str,
-        race_date: str,
-        guest_id: Optional[str] = None,
-        push_github_on_finish: bool = False,
-    ) -> Tuple[int, int, List[str]]:
-        logs: List[str] = []
-        for r_no in range(1, 13):
-            boats = _populate_sample_or_parsed_race(venue, r_no)
-            logs.append(f"{r_no}R反映完了")
-        cur_r = int(st.session_state.get("target_race_no", 1) or 1)
-        st.session_state["_last_parsed_items"] = {
-            "venue": venue,
-            "race_date": race_date,
-            "race_no": cur_r,
-            "boats": _populate_sample_or_parsed_race(venue, cur_r),
-        }
-        _save_current_draft(venue, race_date)
-        return 12, 12, logs
-
-
-if "fetch_available_exhibits_fast" not in globals():
-    def fetch_available_exhibits_fast(
-        venue: str,
-        race_date: str,
-        guest_id: Optional[str] = None,
-        push_github_on_finish: bool = False,
-    ) -> Tuple[int, List[str]]:
-        _, e_cache = _ensure_venue_motor_exhibit_cache(venue)
-        count = 0
-        logs: List[str] = []
-        for r_no in range(1, 13):
-            if any(str(e_cache[r_no].get(b) or "").strip() for b in range(1, 7)):
-                count += 1
-                logs.append(f"{r_no}R展示反映")
-        _save_current_draft(venue, race_date)
-        return count, logs
-
-
-# ==============================================================================
-# 3. 予想エンジン（4指標＋枠番＋1号艇逃げ指数＋逃げ低時頭除外/穴目優先＋全24場補正）
-# ==============================================================================
 def _parse_float_safe(val: object, default: float = 0.0) -> float:
     try:
         s = str(val or "").strip()
@@ -440,7 +542,9 @@ def _calc_nige_reliability_1st(
     motor_2ren: Dict[int, str],
     exhibits: Dict[int, str],
 ) -> float:
-    """1号艇の逃げやすさ（0.0〜1.0）を4指標から算出する。"""
+    """
+    1号艇の「逃げやすさ（0.0〜1.0）」を4指標から算出する。
+    """
     rk1 = str(ranks.get(1) or "").strip().upper()
     rk_factor = {"A1": 1.0, "A2": 0.72, "B1": 0.45, "B2": 0.20}.get(rk1, 0.35)
 
@@ -474,8 +578,8 @@ def calculate_boat_scores_with_venue(
     winrates: Dict[int, str],
     motor_2ren: Dict[int, str],
     exhibits: Dict[int, str],
-    weights: Optional[Dict[str, float]] = None,
-    frame_bonus_map: Optional[Dict[int, float]] = None,
+    weights: Dict[str, float] | None = None,
+    frame_bonus_map: Dict[int, float] | None = None,
     max_nige_bonus: float = 14.0,
 ) -> Tuple[Dict[int, float], float]:
     """
@@ -548,7 +652,7 @@ def build_sanrentan_predictions_with_venue(
     low_nige_threshold: float = 45.0,
     exclude_1st_on_low_nige: bool = True,
     prioritize_ana_on_low_nige: bool = True,
-) -> Dict[str, Any]:
+) -> Dict[str, object]:
     """
     会場の荒れやすさ（upset_boost）と1号艇逃げやすさ指数を加味して
     3連単（本命・中穴・大穴）を生成する。
@@ -619,12 +723,15 @@ def build_sanrentan_predictions_with_venue(
         "大穴": ooana,
     }
 
+import re
+from typing import Dict, Iterable, List, Optional, Sequence
 
-# ==============================================================================
-# 4. 確定3連単の正規化と的中照合・集計
-# ==============================================================================
+
 def normalize_sanrentan_result(raw_result: object) -> Optional[str]:
-    """確定3連単文字列を '1-3-4' 形式に正規化する。"""
+    """
+    確定3連単文字列（例: '1-3-4', '1=3=4', '134', '1着 3着 4着'）を
+    '1-3-4' 形式に正規化する。未確定・空欄・不正な場合は None を返す。
+    """
     if raw_result is None:
         return None
     s = str(raw_result).strip()
@@ -643,6 +750,9 @@ def normalize_sanrentan_result(raw_result: object) -> Optional[str]:
 
 
 def _extract_combo_set(items: object) -> List[str]:
+    """
+    [('1-2-3', 84.5), ...] または ['1-2-3', ...] から買い目文字列リストを取り出す。
+    """
     if not items or not isinstance(items, Iterable):
         return []
     out: List[str] = []
@@ -658,10 +768,12 @@ def _extract_combo_set(items: object) -> List[str]:
 
 def check_sanrentan_hit(
     actual_result: object,
-    predictions: Dict[str, Any],
+    predictions: Dict[str, object],
     categories: Sequence[str] = ("本命", "中穴", "大穴"),
-) -> Dict[str, Any]:
-    """確定3連単結果と予想（本命・中穴・大穴）を照合し、的中有無と詳細を返す。"""
+) -> Dict[str, object]:
+    """
+    確定3連単結果と予想（本命・中穴・大穴）を照合し、的中有無と詳細を返す。
+    """
     norm_actual = normalize_sanrentan_result(actual_result)
     cat_combos: Dict[str, List[str]] = {
         cat: _extract_combo_set(predictions.get(cat))
@@ -680,9 +792,11 @@ def check_sanrentan_hit(
             "cat_combos": cat_combos,
         }
 
-    hit_categories: List[str] = [
-        cat for cat in categories if norm_actual in cat_combos.get(cat, [])
-    ]
+    hit_categories: List[str] = []
+    for cat in categories:
+        if norm_actual in cat_combos.get(cat, []):
+            hit_categories.append(cat)
+
     is_hit = len(hit_categories) > 0
     primary_category = hit_categories[0] if is_hit else None
 
@@ -716,8 +830,10 @@ def check_sanrentan_hit(
     }
 
 
-def summarize_hit_records(records: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """複数レースの照合結果から、区分別的中数と全体の的中率を集計する。"""
+def summarize_hit_records(records: List[Dict[str, object]]) -> Dict[str, object]:
+    """
+    check_sanrentan_hit の結果リストから、区分別的中数と全体の的中率を集計する。
+    """
     evaluated = [r for r in records if r.get("has_result")]
     total_races = len(evaluated)
     hit_races = sum(1 for r in evaluated if r.get("is_hit"))
@@ -729,6 +845,7 @@ def summarize_hit_records(records: List[Dict[str, Any]]) -> Dict[str, Any]:
                 by_category[cat] += 1
 
     hit_rate = round((hit_races / total_races) * 100.0, 1) if total_races > 0 else 0.0
+
     return {
         "evaluated_races": total_races,
         "hit_races": hit_races,
@@ -736,393 +853,3 @@ def summarize_hit_records(records: List[Dict[str, Any]]) -> Dict[str, Any]:
         "by_category": by_category,
     }
 
-
-# ==============================================================================
-# 5. 最上部カレンダー・開催場セレクト・取得3ボタン・予想＆照合UI
-# ==============================================================================
-def venue_select_key(ymd_dash: str) -> str:
-    return f"venue_selectbox_{ymd_dash}"
-
-
-def _apply_draft_to_session_and_caches(
-    venue: str,
-    race_date_str: str,
-    guest_id: Optional[str] = None,
-) -> None:
-    draft = load_venue_draft(
-        venue=venue,
-        default_date=race_date_str,
-        pull_github=True,
-        guest_id=guest_id,
-    )
-
-    r_cache = _ensure_venue_rank_cache(venue)
-    m_cache, e_cache = _ensure_venue_motor_exhibit_cache(venue)
-    w_cache = _ensure_venue_winrate_cache(venue)
-    res_cache = _ensure_race_results_cache(venue)
-
-    for r_no in range(1, 13):
-        for b_no in range(1, 7):
-            r_cache[r_no][b_no] = ""
-            m_cache[r_no][b_no] = ""
-            e_cache[r_no][b_no] = ""
-            w_cache[r_no][b_no] = ""
-
-    bulk_ranks = str(draft.get("bulk_ranks") or "")
-    st.session_state["bulk_ranks_text"] = bulk_ranks
-    if bulk_ranks.strip():
-        apply_draft_bulk_text_to_cache(venue, bulk_ranks)
-
-    motors_map = draft.get("motors") if isinstance(draft.get("motors"), dict) else {}
-    exhibits_map = draft.get("exhibits") if isinstance(draft.get("exhibits"), dict) else {}
-    winrates_map = draft.get("winrates") if isinstance(draft.get("winrates"), dict) else {}
-    races_map = draft.get("races") if isinstance(draft.get("races"), dict) else {}
-
-    for r_no in range(1, 13):
-        rk_str = str(r_no)
-        m_boats = motors_map.get(rk_str) if isinstance(motors_map.get(rk_str), dict) else {}
-        e_boats = exhibits_map.get(rk_str) if isinstance(exhibits_map.get(rk_str), dict) else {}
-        w_boats = winrates_map.get(rk_str) if isinstance(winrates_map.get(rk_str), dict) else {}
-
-        for b_no in range(1, 7):
-            bk_str = str(b_no)
-            if m_boats.get(bk_str):
-                m_cache[r_no][b_no] = str(m_boats[bk_str]).strip()
-            if e_boats.get(bk_str):
-                e_cache[r_no][b_no] = str(e_boats[bk_str]).strip()
-            if w_boats.get(bk_str):
-                w_cache[r_no][b_no] = str(w_boats[bk_str]).strip()
-
-        col_name = COLUMNS[r_no - 1]
-        r_val = str(races_map.get(col_name) or "").strip()
-        res_cache[col_name] = r_val
-        st.session_state[f"race_{col_name}"] = r_val
-        st.session_state[f"result_page_input_{venue}_{r_no}"] = r_val
-
-    cur_r = int(st.session_state.get("target_race_no", 1) or 1)
-    cur_r = max(1, min(12, cur_r))
-    _sync_race_keys_from_cache(venue, cur_r)
-
-
-def _sync_date_and_dependent_state(
-    new_date: datetime.date,
-    guest_id: Optional[str] = None,
-) -> None:
-    ymd_dash = new_date.strftime("%Y-%m-%d")
-    ymd_compact = new_date.strftime("%Y%m%d")
-
-    st.session_state["top_race_date"] = new_date
-    st.session_state["race_date"] = ymd_dash
-    st.session_state["target_date"] = ymd_dash
-    st.session_state["hd"] = ymd_compact
-
-    st.session_state.pop("_active_venues_date", None)
-    st.session_state.pop("_active_venues_list", None)
-    active_venues = get_active_venues_cached(ymd_dash)
-    choices = active_venues if active_venues else list(VENUES)
-
-    current_venue = str(
-        st.session_state.get("selected_venue")
-        or st.session_state.get("venue")
-        or ""
-    ).strip()
-    if current_venue not in choices:
-        current_venue = choices[0]
-
-    st.session_state["selected_venue"] = current_venue
-    st.session_state["venue"] = current_venue
-    st.session_state[venue_select_key(ymd_dash)] = current_venue
-
-    st.session_state.pop("_last_parsed_items", None)
-    st.session_state.pop("_last_parsed_preview", None)
-    _apply_draft_to_session_and_caches(
-        venue=current_venue,
-        race_date_str=ymd_dash,
-        guest_id=guest_id,
-    )
-
-
-def _on_top_calendar_change() -> None:
-    picked = st.session_state.get("top_race_date")
-    if isinstance(picked, datetime.datetime):
-        picked = picked.date()
-    if isinstance(picked, datetime.date):
-        _sync_date_and_dependent_state(picked, guest_id=st.session_state.get("guest_id"))
-
-
-def _on_venue_select_change(ymd_dash: str) -> None:
-    sel_key = venue_select_key(ymd_dash)
-    picked_venue = str(st.session_state.get(sel_key) or "").strip()
-    if not picked_venue:
-        return
-
-    st.session_state["selected_venue"] = picked_venue
-    st.session_state["venue"] = picked_venue
-    st.session_state.pop("_last_parsed_items", None)
-    st.session_state.pop("_last_parsed_preview", None)
-
-    _apply_draft_to_session_and_caches(
-        venue=picked_venue,
-        race_date_str=ymd_dash,
-        guest_id=st.session_state.get("guest_id"),
-    )
-
-
-def render_top_date_calendar(guest_id: Optional[str] = None) -> str:
-    today_date = datetime.date.today()
-
-    if "_top_calendar_initialized" not in st.session_state:
-        st.session_state["_top_calendar_initialized"] = True
-        _sync_date_and_dependent_state(today_date, guest_id=guest_id)
-
-    top_c1, top_c2 = st.columns([2, 3])
-    with top_c1:
-        selected_date = st.date_input(
-            "📅 開催日",
-            key="top_race_date",
-            format="YYYY-MM-DD",
-            on_change=_on_top_calendar_change,
-        )
-
-    if isinstance(selected_date, datetime.datetime):
-        selected_date = selected_date.date()
-    ymd_dash = (
-        selected_date.strftime("%Y-%m-%d")
-        if isinstance(selected_date, datetime.date)
-        else today_date.strftime("%Y-%m-%d")
-    )
-    st.session_state["race_date"] = ymd_dash
-    st.session_state["target_date"] = ymd_dash
-    st.session_state["hd"] = ymd_dash.replace("-", "")
-
-    active_venues = get_active_venues_cached(ymd_dash)
-    with top_c2:
-        st.caption(
-            f"取得対象日: `{ymd_dash}` ／ 開催場: {'・'.join(active_venues[:6]) if active_venues else '未取得'}"
-        )
-
-    return ymd_dash
-
-
-def render_venue_selectbox(ymd_dash: str, label: str = "🏟️ 開催場") -> str:
-    active_venues = get_active_venues_cached(ymd_dash)
-    choices = active_venues if active_venues else list(VENUES)
-
-    sel_key = venue_select_key(ymd_dash)
-    current_venue = str(
-        st.session_state.get(sel_key)
-        or st.session_state.get("selected_venue")
-        or st.session_state.get("venue")
-        or choices[0]
-    ).strip()
-    if current_venue not in choices:
-        current_venue = choices[0]
-
-    st.session_state[sel_key] = current_venue
-    st.session_state["selected_venue"] = current_venue
-    st.session_state["venue"] = current_venue
-
-    selected_venue = st.selectbox(
-        label,
-        options=choices,
-        key=sel_key,
-        on_change=_on_venue_select_change,
-        args=(ymd_dash,),
-    )
-    st.session_state["selected_venue"] = selected_venue
-    st.session_state["venue"] = selected_venue
-    return selected_venue
-
-
-def render_clean_fetch_and_summary(
-    venue: str,
-    race_date_str: str,
-    race_no: int,
-    guest_id: Optional[str] = None,
-    push_github_on_finish: bool = False,
-) -> None:
-    cur_venue = str(
-        venue
-        or st.session_state.get("selected_venue")
-        or st.session_state.get("venue")
-        or ""
-    ).strip()
-    cur_date = str(
-        race_date_str
-        or st.session_state.get("race_date")
-        or datetime.date.today().strftime("%Y-%m-%d")
-    ).strip()
-    cur_race = max(1, min(12, int(race_no or st.session_state.get("target_race_no", 1) or 1)))
-
-    btn_single_key = f"btn_fetch_single_{cur_venue}_{cur_date}_{cur_race}"
-    btn_bulk_key = f"btn_fetch_bulk12_{cur_venue}_{cur_date}"
-    btn_exhibit_key = f"btn_fetch_exhibits12_{cur_venue}_{cur_date}"
-
-    col_single, col_bulk = st.columns(2)
-
-    with col_single:
-        single_label = f"📥 {cur_venue} {cur_race}R（{cur_date}）のデータだけ取得"
-        if st.button(single_label, key=btn_single_key, use_container_width=True):
-            with st.spinner(f"{cur_venue} {cur_race}R（{cur_date}）を取得中..."):
-                ok, msg = fetch_single_race_data_fast(
-                    venue=cur_venue,
-                    race_date=cur_date,
-                    race_no=cur_race,
-                    include_exhibit=True,
-                    include_result=True,
-                    guest_id=guest_id,
-                    push_github_on_finish=push_github_on_finish,
-                )
-            st.session_state["_last_fetch_status"] = ("success" if ok else "warning", msg)
-            st.rerun()
-
-    with col_bulk:
-        bulk_label = f"📦 {cur_venue} 全12R 一括取得（{cur_date}）"
-        if st.button(bulk_label, key=btn_bulk_key, use_container_width=True):
-            r_ok, res_ok, _ = fetch_all_12r_bulk_fast(
-                venue=cur_venue,
-                race_date=cur_date,
-                guest_id=guest_id,
-                push_github_on_finish=push_github_on_finish,
-            )
-            st.session_state["_last_fetch_status"] = (
-                "success",
-                f"{cur_venue}（{cur_date}）全12R完了：出走表 {r_ok}/12R、結果 {res_ok}/12R",
-            )
-            st.rerun()
-
-    exhibit_label = f"⏱️ {cur_venue} 展示タイム一括取得（{cur_date}）"
-    if st.button(exhibit_label, key=btn_exhibit_key, use_container_width=True):
-        ex_ok, _ = fetch_available_exhibits_fast(
-            venue=cur_venue,
-            race_date=cur_date,
-            guest_id=guest_id,
-            push_github_on_finish=push_github_on_finish,
-        )
-        st.session_state["_last_fetch_status"] = (
-            "success" if ex_ok > 0 else "info",
-            f"{cur_venue}（{cur_date}）展示タイム反映：{ex_ok}/12R",
-        )
-        st.rerun()
-
-    status_info = st.session_state.get("_last_fetch_status")
-    if isinstance(status_info, tuple) and len(status_info) == 2:
-        level, text_msg = status_info
-        if level == "success":
-            st.success(text_msg)
-        elif level == "warning":
-            st.warning(text_msg)
-        else:
-            st.info(text_msg)
-
-    last_parsed = st.session_state.get("_last_parsed_items")
-    if (
-        isinstance(last_parsed, dict)
-        and last_parsed.get("venue") == cur_venue
-        and int(last_parsed.get("race_no", 0) or 0) == cur_race
-    ):
-        boats_map = last_parsed.get("boats") if isinstance(last_parsed.get("boats"), dict) else {}
-        if boats_map:
-            with st.expander("🔍 直近の抽出データ内訳", expanded=False):
-                for b_no in range(1, 7):
-                    info = boats_map.get(b_no) or boats_map.get(str(b_no)) or {}
-                    rk = info.get("rank") or "-"
-                    wr = info.get("winrate") or "-"
-                    m2 = info.get("motor2ren") or "-"
-                    st.write(f"{b_no}号艇: ランク={rk} / 勝率={wr} / 2連率={m2}")
-
-
-def render_prediction_and_hit_section(venue: str, race_date_str: str, race_no: int) -> None:
-    r_cache = _ensure_venue_rank_cache(venue)
-    m_cache, e_cache = _ensure_venue_motor_exhibit_cache(venue)
-    w_cache = _ensure_venue_winrate_cache(venue)
-    res_cache = _ensure_race_results_cache(venue)
-
-    ranks = r_cache.get(race_no, {b: "" for b in range(1, 7)})
-    motors = m_cache.get(race_no, {b: "" for b in range(1, 7)})
-    exhibits = e_cache.get(race_no, {b: "" for b in range(1, 7)})
-    winrates = w_cache.get(race_no, {b: "" for b in range(1, 7)})
-
-    scores, nige_idx = calculate_boat_scores_with_venue(
-        venue=venue,
-        ranks=ranks,
-        winrates=winrates,
-        motor_2ren=motors,
-        exhibits=exhibits,
-    )
-    pred = build_sanrentan_predictions_with_venue(
-        venue=venue,
-        boat_scores=scores,
-        nige_index=nige_idx,
-    )
-
-    st.subheader(f"🎯 {venue} {race_no}R 予想（{race_date_str}）")
-    st.caption(f"水面特徴: {pred.get('venue_note') or '-'}")
-
-    m1, m2, m3 = st.columns(3)
-    m1.metric("1号艇 逃げ指数", f"{pred['nige_index']} 点")
-    m2.metric("逃げ低しきい値", f"{pred['effective_threshold']} 点")
-    m3.metric("1号艇 頭除外", "あり" if pred["excluded_1st_boat"] else "なし")
-
-    st.write("各艇スコア:", {f"{b}号艇": scores[b] for b in range(1, 7)})
-
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        st.markdown("**本命**")
-        for combo, sc in pred["本命"]:
-            st.write(f"`{combo}`（{sc}）")
-    with c2:
-        st.markdown("**中穴**")
-        for combo, sc in pred["中穴"]:
-            st.write(f"`{combo}`（{sc}）")
-    with c3:
-        st.markdown("**大穴**")
-        for combo, sc in pred["大穴"]:
-            st.write(f"`{combo}`（{sc}）")
-
-    col_name = COLUMNS[race_no - 1]
-    actual_raw = res_cache.get(col_name) or st.session_state.get(f"race_{col_name}") or ""
-    hit_info = check_sanrentan_hit(actual_raw, pred)
-
-    st.markdown("---")
-    if not hit_info["has_result"]:
-        st.info("確定3連単結果が未取得・未確定のため、照合待ちです。")
-    elif hit_info["is_hit"]:
-        cats_str = "・".join(hit_info["hit_categories"])
-        st.success(f"🎉 的中！確定 `{hit_info['actual']}`（{cats_str}）")
-    else:
-        st.warning(f"不的中：確定 `{hit_info['actual']}` ／ {hit_info['near_miss_note']}")
-
-
-def main() -> None:
-    st.set_page_config(page_title="Boatrace Predictor", layout="wide")
-    guest_id = st.session_state.get("guest_id")
-
-    race_date_str = render_top_date_calendar(guest_id=guest_id)
-    selected_venue = render_venue_selectbox(race_date_str)
-
-    race_no = st.selectbox(
-        "🏁 レース番号",
-        options=list(range(1, 13)),
-        index=int(st.session_state.get("target_race_no", 1) or 1) - 1,
-        format_func=lambda r: f"{r}R",
-        key="race_no_selectbox",
-    )
-    st.session_state["target_race_no"] = int(race_no)
-
-    render_clean_fetch_and_summary(
-        venue=selected_venue,
-        race_date_str=race_date_str,
-        race_no=int(race_no),
-        guest_id=guest_id,
-    )
-
-    render_prediction_and_hit_section(
-        venue=selected_venue,
-        race_date_str=race_date_str,
-        race_no=int(race_no),
-    )
-
-
-if __name__ == "__main__":
-    main()
