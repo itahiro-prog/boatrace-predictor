@@ -531,22 +531,27 @@ def parse_racelist_winrate_rank_and_motor2ren(
         if not text_block:
             continue
 
-        m_rank = re.search(r"(A1|A2|B1|B2)", text_block)
+        # 1) ランク（A1 / A2 / B1 / B2）
+        m_rank = re.search(r"(?:^|[^A-Za-z0-9])(A1|A2|B1|B2)(?:[^A-Za-z0-9]|$)", text_block)
+        if not m_rank:
+            m_rank = re.search(r"(A1|A2|B1|B2)", text_block)
         if m_rank:
             ranks[boat_no] = m_rank.group(1).upper()
 
         if ranks[boat_no]:
-            parts = re.split(ranks[boat_no], text_block, maxsplit=1)
+            parts = re.split(rf"(?:^|[^A-Za-z0-9]){ranks[boat_no]}(?:[^A-Za-z0-9]|$)", text_block, maxsplit=1)
             tail = parts[1] if len(parts) > 1 else text_block
         else:
             tail = text_block
 
+        # 2) 全国勝率（ランク直後に出る 1.00〜9.99 の小数第2位を優先）
         wr_matches = re.findall(r"(?<!\d)([1-9]\.[0-9]{2})(?!\d)", tail)
         if not wr_matches:
             wr_matches = re.findall(r"(?<!\d)([1-9]\.[0-9]{2})(?!\d)", text_block)
         if wr_matches:
             winrates[boat_no] = wr_matches[0]
 
+        # 3) モーター2連率（%表記または2連率候補の小数第2位）
         pct_matches = re.findall(r"(?<!\d)(\d{1,3}\.\d{2})\s*%", tail)
         found_m2 = False
         for cand in pct_matches:
@@ -557,12 +562,16 @@ def parse_racelist_winrate_rank_and_motor2ren(
                 break
 
         if not found_m2:
+            # 勝率（1桁台）を除いた 2連率（10.00〜89.99）を抽出
+            # 出走表では「全国2連率」「当地2連率」「モーター2連率」「ボート2連率」の順で並ぶことが多い
             dec_all = re.findall(r"(?<!\d)([1-9]\.[0-9]{2}|[1-8][0-9]\.[0-9]{2})(?!\d)", tail)
             rate_like = [x for x in dec_all if 10.0 <= float(x) <= 89.9]
             if len(rate_like) >= 3:
                 motor_2ren[boat_no] = f"{float(rate_like[2]):.2f}"
+            elif len(rate_like) >= 2:
+                motor_2ren[boat_no] = f"{float(rate_like[1]):.2f}"
             elif len(rate_like) >= 1:
-                motor_2ren[boat_no] = f"{float(rate_like[-1]):.2f}"
+                motor_2ren[boat_no] = f"{float(rate_like[0]):.2f}"
 
     return winrates, ranks, motor_2ren
 
