@@ -321,7 +321,7 @@ def _fetch_official_html_with_diag(
     race_date: str,
     race_no: int,
     session: Optional[requests.Session] = None,
-    timeout_sec: float = 4.5,
+    timeout_sec: float = 15.0,
 ) -> Tuple[Optional[str], str]:
     jcd = VENUE_JCD_MAP.get(venue)
     if not jcd:
@@ -338,9 +338,10 @@ def _fetch_official_html_with_diag(
         "Accept-Language": "ja,en-US;q=0.9,en;q=0.8",
         "Referer": "https://www.boatrace.jp/owpc/pc/race/index",
     }
+    req_timeout = (3.0, float(timeout_sec)) if isinstance(timeout_sec, (int, float)) else timeout_sec
     try:
         client = session if session is not None else requests
-        resp = client.get(url, headers=headers, timeout=timeout_sec)
+        resp = client.get(url, headers=headers, timeout=req_timeout)
         if resp.status_code == 200 and resp.text:
             return resp.text, f"HTTP200({len(resp.text)}B)"
         return None, f"HTTP{resp.status_code}"
@@ -356,7 +357,7 @@ def _fetch_official_html(
     race_date: str,
     race_no: int,
     session: Optional[requests.Session] = None,
-    timeout_sec: float = 4.5,
+    timeout_sec: float = 15.0,
 ) -> Optional[str]:
     html_txt, _ = _fetch_official_html_with_diag(
         page_type=page_type,
@@ -389,7 +390,7 @@ def get_active_venues_cached(race_date_str: str) -> List[str]:
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
                 "Accept-Language": "ja,en-US;q=0.9,en;q=0.8",
             },
-            timeout=4.0,
+            timeout=(3.0, 10.0),
         )
         if resp.status_code == 200 and resp.text:
             soup = BeautifulSoup(resp.text, "html.parser")
@@ -462,24 +463,28 @@ def parse_racelist_winrate_rank_and_motor2ren(
     for idx in range(min(6, len(tbodies))):
         boat_no = idx + 1
         tb = tbodies[idx]
-        text_block = tb.get_text(" ", strip=True)
+        text_block = re.sub(r"\s+", " ", tb.get_text(" ", strip=True))
 
-        m_rank = re.search(r"\b(A1|A2|B1|B2)\b", text_block)
+        # 1) ランク（A1 / A2 / B1 / B2）
+        m_rank = re.search(r"(?:^|[^A-Za-z0-9])(A1|A2|B1|B2)(?:[^A-Za-z0-9]|$)", text_block)
         if m_rank:
             ranks[boat_no] = m_rank.group(1).upper()
 
-        after_rank = re.split(r"\b(?:A1|A2|B1|B2)\b", text_block, maxsplit=1)
-        tail = after_rank[1] if len(after_rank) > 1 else text_block
-
-        wr_matches = re.findall(r"\b([1-9]\.[0-9]{2})\b", tail)
-        if wr_matches:
-            winrates[boat_no] = wr_matches[0]
+        if ranks[boat_no]:
+            parts = re.split(rf"(?:^|[^A-Za-z0-9]){ranks[boat_no]}(?:[^A-Za-z0-9]|$)", text_block, maxsplit=1)
+            tail = parts[1] if len(parts) > 1 else text_block
         else:
-            all_dec = re.findall(r"\b([1-9]\.[0-9]{2})\b", text_block)
-            if all_dec:
-                winrates[boat_no] = all_dec[0]
+            tail = text_block
 
-        pct_matches = re.findall(r"\b(\d{1,3}\.\d{2})\s*%", tail)
+        # 2) 全国勝率（通常 1.00〜9.99 の小数第2位）
+        wr_candidates = re.findall(r"(?<!\d)([1-9]\.[0-9]{2})(?!\d)", tail)
+        if not wr_candidates:
+            wr_candidates = re.findall(r"(?<!\d)([1-9]\.[0-9]{2})(?!\d)", text_block)
+        if wr_candidates:
+            winrates[boat_no] = wr_candidates[0]
+
+        # 3) モーター2連率（xx.xx% または 2連率候補の小数第2位）
+        pct_matches = re.findall(r"(?<!\d)(\d{1,3}\.\d{2})\s*%", tail)
         found_m2 = False
         for cand in pct_matches:
             val = float(cand)
@@ -489,16 +494,18 @@ def parse_racelist_winrate_rank_and_motor2ren(
                 break
 
         if not found_m2:
-            two_dec_tail = re.findall(r"\b([1-9]\.[0-9]{2}|[1-8][0-9]\.[0-9]{2})\b", tail)
-            if len(two_dec_tail) >= 2:
-                val = float(two_dec_tail[1])
-                if 5.0 <= val <= 90.0:
-                    motor_2ren[boat_no] = f"{val:.2f}"
+            dec_all = re.findall(r"(?<!\d)([1-9]\.[0-9]{2}|[1-8][0-9]\.[0-9]{2})(?!\d)", tail)
+            rate_like = [x for x in dec_all if 10.0 <= float(x) <= 89.9]
+            if len(rate_like) >= 3:
+                motor_2ren[boat_no] = f"{float(rate_like[2]):.2f}"
+            elif len(rate_like) >= 1:
+                motor_2ren[boat_no] = f"{float(rate_like[-1]):.2f}"
 
     return winrates, ranks, motor_2ren
 
 
 def parse_beforeinfo_exhibits(html_text: str) -> Dict[int, str]:
+    """直前情報（beforeinfo）から 1〜6号艇の展示タイム（6.xx〜7.xx）を抽出する。"""
     exhibits: Dict[int, str] = {b: "" for b in range(1, 7)}
     if not html_text:
         return exhibits
@@ -507,23 +514,10 @@ def parse_beforeinfo_exhibits(html_text: str) -> Dict[int, str]:
     for idx in range(min(6, len(tbodies))):
         boat_no = idx + 1
         tb = tbodies[idx]
-
-        tds = tb.find_all("td")
-        found_ex = ""
-        for td in reversed(tds):
-            c_txt = td.get_text(" ", strip=True)
-            m_ex = re.search(r"\b([67]\.[0-9]{2})\b", c_txt)
-            if m_ex:
-                found_ex = m_ex.group(1)
-                break
-
-        if not found_ex:
-            text_block = tb.get_text(" ", strip=True)
-            matches = re.findall(r"\b([67]\.[0-9]{2})\b", text_block)
-            if matches:
-                found_ex = matches[-1]
-
-        exhibits[boat_no] = found_ex
+        text_block = re.sub(r"\s+", " ", tb.get_text(" ", strip=True))
+        matches = re.findall(r"(?<!\d)([67]\.[0-9]{2})(?!\d)", text_block)
+        if matches:
+            exhibits[boat_no] = matches[-1]
 
     return exhibits
 
@@ -638,28 +632,34 @@ def fetch_single_race_data_fast(
 
     with requests.Session() as sess:
         html_list, diag_list = _fetch_official_html_with_diag(
-            "racelist", venue, race_date, safe_r, session=sess, timeout_sec=5.0
+            "racelist", venue, race_date, safe_r, session=sess, timeout_sec=15.0
         )
         if html_list:
             p_wr, p_rk, p_m2 = parse_racelist_winrate_rank_and_motor2ren(html_list)
-            list_items = 0
+            rk_cnt = 0
+            wr_cnt = 0
+            m2_cnt = 0
             for b_no in range(1, 7):
                 if p_rk.get(b_no):
                     r_cache[safe_r][b_no] = p_rk[b_no]
                     st.session_state[rank_pick_key(venue, safe_r, b_no)] = p_rk[b_no]
                     st.session_state[light_rank_pick_key(venue, safe_r, b_no)] = p_rk[b_no]
-                    list_items += 1
+                    rk_cnt += 1
                 if p_wr.get(b_no):
                     w_cache[safe_r][b_no] = p_wr[b_no]
                     st.session_state[winrate_num_key(venue, safe_r, b_no)] = p_wr[b_no]
-                    list_items += 1
+                    wr_cnt += 1
                 if p_m2.get(b_no):
                     m_cache[safe_r][b_no] = p_m2[b_no]
                     st.session_state[motor_num_key(venue, safe_r, b_no)] = p_m2[b_no]
-                    list_items += 1
-            if list_items > 0:
+                    m2_cnt += 1
+
+            total_items = rk_cnt + wr_cnt + m2_cnt
+            if total_items > 0:
                 got_any = True
-                summary_parts.append(f"出走表OK({list_items}項目)")
+                summary_parts.append(
+                    f"出走表OK(ランク{rk_cnt}/6, 勝率{wr_cnt}/6, 2連率{m2_cnt}/6)"
+                )
             else:
                 summary_parts.append(f"出走表パース0件({diag_list})")
         else:
@@ -667,7 +667,7 @@ def fetch_single_race_data_fast(
 
         if include_exhibit:
             html_ex, diag_ex = _fetch_official_html_with_diag(
-                "beforeinfo", venue, race_date, safe_r, session=sess, timeout_sec=4.5
+                "beforeinfo", venue, race_date, safe_r, session=sess, timeout_sec=12.0
             )
             if html_ex:
                 p_ex = parse_beforeinfo_exhibits(html_ex)
@@ -687,7 +687,7 @@ def fetch_single_race_data_fast(
 
         if include_result:
             html_res, diag_res = _fetch_official_html_with_diag(
-                "raceresult", venue, race_date, safe_r, session=sess, timeout_sec=4.5
+                "raceresult", venue, race_date, safe_r, session=sess, timeout_sec=12.0
             )
             sanrentan_val = parse_raceresult_sanrentan(html_res) if html_res else ""
             col_name = COLUMNS[safe_r - 1]
@@ -739,7 +739,7 @@ def fetch_all_12r_bulk_fast(
     with requests.Session() as sess:
         for r_no in range(1, 13):
             html_list, diag_list = _fetch_official_html_with_diag(
-                "racelist", venue, race_date, r_no, session=sess, timeout_sec=4.0
+                "racelist", venue, race_date, r_no, session=sess, timeout_sec=12.0
             )
             got_list = False
             if html_list:
@@ -763,7 +763,7 @@ def fetch_all_12r_bulk_fast(
                 racelist_ok += 1
 
             html_res, _ = _fetch_official_html_with_diag(
-                "raceresult", venue, race_date, r_no, session=sess, timeout_sec=3.5
+                "raceresult", venue, race_date, r_no, session=sess, timeout_sec=10.0
             )
             sanrentan_val = parse_raceresult_sanrentan(html_res) if html_res else ""
             col_name = COLUMNS[r_no - 1]
@@ -811,7 +811,7 @@ def fetch_available_exhibits_fast(
     with requests.Session() as sess:
         for r_no in range(1, 13):
             html_before, diag_b = _fetch_official_html_with_diag(
-                "beforeinfo", venue, race_date, r_no, session=sess, timeout_sec=3.5
+                "beforeinfo", venue, race_date, r_no, session=sess, timeout_sec=10.0
             )
             p_ex = parse_beforeinfo_exhibits(html_before) if html_before else {}
             got_ex = False
@@ -852,7 +852,7 @@ def fetch_and_apply_official_result_only(
     push_github: bool = False,
 ) -> Tuple[bool, str]:
     safe_r = max(1, min(12, int(race_no)))
-    html_result = _fetch_official_html("raceresult", venue, race_date, safe_r, timeout_sec=4.5)
+    html_result = _fetch_official_html("raceresult", venue, race_date, safe_r, timeout_sec=12.0)
     if not html_result:
         return False, f"公式サイトから {venue} {safe_r}R（{race_date}）の結果ページを取得できませんでした。"
 
