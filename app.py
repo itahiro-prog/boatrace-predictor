@@ -2467,11 +2467,20 @@ if page_mode == "🎯 予想・入力":
         st.session_state["last_official_bulk_details"] = [msg_1r]
         st.rerun()
 
+    # 【取得メッセージ】常時表示エリア
+    if "last_official_fetch_msg" in st.session_state:
+        ok_f, msg_f = st.session_state["last_official_fetch_msg"]
+        (st.success if ok_f else st.warning)(f"【取得メッセージ】{msg_f}")
+
+    if st.session_state.get("_last_parsed_preview"):
+        with st.expander("🔍 直近の抽出データ内訳（1〜6号艇）", expanded=True):
+            st.code("\n".join(st.session_state["_last_parsed_preview"]), language="text")
+
     st.markdown("#### ⚡ 全12R 一括取得 ＆ 公開中展示タイム取得")
     b_col_12, b_col_ex = st.columns(2)
     with b_col_12:
         if st.button(
-            f"📥 全12R 一括取得",
+            "📥 全12R 一括取得",
             key=f"fetch_all_12r_bulk_{selected_venue}",
             use_container_width=True,
         ):
@@ -2490,7 +2499,7 @@ if page_mode == "🎯 予想・入力":
 
     with b_col_ex:
         if st.button(
-            f"⏱️ 公開中展示を取得",
+            "⏱️ 公開中展示を取得",
             key=f"fetch_avail_exhibits_{selected_venue}",
             use_container_width=True,
         ):
@@ -2507,37 +2516,32 @@ if page_mode == "🎯 予想・入力":
             st.session_state["last_official_bulk_details"] = ex_logs
             st.rerun()
 
-    if "last_official_fetch_msg" in st.session_state:
-        ok_f, msg_f = st.session_state["last_official_fetch_msg"]
-        (st.success if ok_f else st.warning)(msg_f)
-
     if "last_official_bulk_details" in st.session_state and st.session_state["last_official_bulk_details"]:
         with st.expander("📋 取得結果・通信診断ログ", expanded=False):
             st.write(" / ".join(st.session_state["last_official_bulk_details"]))
 
     with st.expander("🧪 公式サイト 通信テスト（ブロック・HTML取得確認）", expanded=True):
-        test_page_label = st.selectbox(
-            "テスト対象ページ",
-            options=["出走表（racelist）", "直前情報・展示（beforeinfo）", "結果（raceresult）"],
-            key=f"diag_page_label_{selected_venue}",
-        )
         page_type_map = {
-            "出走表（racelist）": "racelist",
-            "直前情報・展示（beforeinfo）": "beforeinfo",
-            "結果（raceresult）": "raceresult",
+            "racelist": "出走表（racelist）",
+            "beforeinfo": "直前情報・展示（beforeinfo）",
+            "raceresult": "結果（raceresult）",
         }
-        resolved_page_type = page_type_map.get(test_page_label, "racelist")
-
+        selected_page_type = st.selectbox(
+            "テスト対象ページ",
+            options=["racelist", "beforeinfo", "raceresult"],
+            format_func=lambda x: page_type_map.get(x, x),
+            key=f"diag_page_type_{selected_venue}",
+        )
         if st.button(
-            f"🧪 {selected_venue} {target_race_no}R（{race_date}）で {resolved_page_type} 通信テスト実行",
-            key=f"run_fetch_diag_btn_{selected_venue}_{target_race_no}_{resolved_page_type}",
+            f"🧪 {selected_venue} {target_race_no}R（{race_date}）で {selected_page_type} 通信テスト実行",
+            key=f"run_fetch_diag_btn_{selected_venue}_{target_race_no}_{selected_page_type}",
             use_container_width=True,
         ):
             st.session_state["last_fetch_diag"] = run_official_fetch_test(
                 venue=selected_venue,
                 race_date=race_date,
                 race_no=target_race_no,
-                page_type=resolved_page_type,
+                page_type=selected_page_type,
             )
 
         diag_info = st.session_state.get("last_fetch_diag")
