@@ -551,43 +551,28 @@ def parse_racelist_winrate_rank_and_motor2ren(
         if wr_matches:
             winrates[boat_no] = wr_matches[0]
 
-       # 3) モーター2連率（HTMLのセル並び／モーター番号直後の数値を優先し、なければ候補から取得）
+       # 3) モーター2連率（2連率候補の並び順からモーター2連率の位置を指定して取得）
         found_m2 = False
-
-        # 艇ブロックに対応する tbody 内の td セルから「モーター番号 -> モーター2連率」の並びを探す
-        soup_block = BeautifulSoup(f"<table><tbody>{html_text}</tbody></table>", "html.parser") if "<td" in html_text else None
-        if soup_block is not None:
-            for tb in soup_block.select("tbody"):
-                if _detect_boat_no_from_element(tb) == boat_no:
-                    tds = [re.sub(r"\s+", " ", td.get_text(" ", strip=True)) for td in tb.find_all("td")]
-                    for i, cell_txt in enumerate(tds[:-1]):
-                        # モーター番号らしき整数（1〜99）の次のセルが小数第2位（xx.xx）ならモーター2連率の可能性が高い
-                        if re.fullmatch(r"\d{1,2}", cell_txt) and int(cell_txt) >= 1:
-                            nxt = tds[i + 1]
-                            m_rate = re.search(r"(?<!\d)(\d{1,2}\.\d{2})(?!\d)", nxt)
-                            if m_rate and 5.0 <= float(m_rate.group(1)) <= 95.0:
-                                motor_2ren[boat_no] = f"{float(m_rate.group(1)):.2f}"
-                                found_m2 = True
-                                break
-                    if found_m2:
-                        break
+        pct_matches = re.findall(r"(?<!\d)(\d{1,3}\.\d{2})\s*%", tail)
+        for cand in pct_matches:
+            val = float(cand)
+            if 0.0 <= val <= 100.0:
+                motor_2ren[boat_no] = f"{val:.2f}"
+                found_m2 = True
+                break
 
         if not found_m2:
-            pct_matches = re.findall(r"(?<!\d)(\d{1,3}\.\d{2})\s*%", tail)
-            for cand in pct_matches:
-                val = float(cand)
-                if 0.0 <= val <= 100.0:
-                    motor_2ren[boat_no] = f"{val:.2f}"
-                    found_m2 = True
-                    break
-
-        if not found_m2:
+            # 1.00〜9.99 を除いた 2連率候補（10.00〜95.00）を抽出
             dec_all = re.findall(r"(?<!\d)([1-9]\.[0-9]{2}|[1-9][0-9]\.[0-9]{2})(?!\d)", tail)
             rate_like = [x for x in dec_all if 10.0 <= float(x) <= 95.0]
-            if len(rate_like) >= 4:
-                motor_2ren[boat_no] = f"{float(rate_like[2]):.2f}"
+
+            # 候補リストの並び順に合わせてインデックスを指定する
+            # 例: [0]=全国2連率, [1]=当地2連率, [2]=モーター2連率, [3]=ボート2連率
+            m2_index = 2
+            if len(rate_like) > m2_index:
+                motor_2ren[boat_no] = f"{float(rate_like[m2_index]):.2f}"
             elif len(rate_like) >= 2:
-                motor_2ren[boat_no] = f"{float(rate_like[1]):.2f}"
+                motor_2ren[boat_no] = f"{float(rate_like[len(rate_like) - 2]):.2f}"
             elif rate_like:
                 motor_2ren[boat_no] = f"{float(rate_like[0]):.2f}"
 
