@@ -2344,8 +2344,8 @@ elif "selected_date" not in st.session_state:
 
 selected_date = st.date_input("開催日", key="selected_date")
 
-    if isinstance(selected_date, (list, tuple)):
-        selected_date = selected_date[0] if selected_date else prev_pred_date_obj
+if isinstance(selected_date, (list, tuple)):
+    selected_date = selected_date[0] if selected_date else prev_pred_date_obj
 
     picked_date_str = pd.Timestamp(selected_date).strftime("%Y-%m-%d")
     if picked_date_str != prev_pred_date_str:
