@@ -1,13 +1,21 @@
 import base64
+import io
 import json
 import re
 from datetime import date
+
 import pandas as pd
 import requests
 import streamlit as st
 from bs4 import BeautifulSoup
 
-PAGE_OPTIONS = ["予想", "結果・的中率", "グラフ", "データ保存"]
+APP_TITLE = "競艇当てるくん"
+NAV_BUTTONS = [
+    ("予測・データ取得", "predict"),
+    ("結果・的中率", "results"),
+    ("グラフ", "chart"),
+    ("データ保存", "save"),
+]
 
 VENUES = {
     "01": "桐生", "02": "戸田", "03": "江戸川", "04": "平和島", "05": "多摩川", "06": "浜名湖",
@@ -23,8 +31,33 @@ HEADERS = {
     )
 }
 
-RANK_SCORE = {"A1": 28.0, "A2": 20.0, "B1": 12.0, "B2": 6.0, "-": 10.0}
-LANE_BONUS = {1: 22.0, 2: 12.0, 3: 10.0, 4: 8.0, 5: 5.0, 6: 3.0}
+WEIGHTS = {
+    "win_rate": 30.0,      # 勝率 30%
+    "rank": 20.0,          # ランク 20%
+    "lane": 10.0,          # 枠順 10%
+    "motor_2ren": 10.0,    # モーター2連率 10%
+    "exhibition": 10.0,    # 展示タイム 10%
+    "history": 10.0,       # 過去のデータ 10%
+    "venue": 10.0,         # 会場の特徴 10%
+}
+
+RANK_RATIO = {"A1": 1.00, "A2": 0.75, "B1": 0.45, "B2": 0.20, "-": 0.50}
+BASE_LANE_RATIO = {1: 1.00, 2: 0.62, 3: 0.52, 4: 0.42, 5: 0.26, 6: 0.14}
+
+VENUE_PROFILES = {
+    "02": {  # 戸田
+        "lane_mult": {1: 0.85, 2: 0.95, 3: 1.15, 4: 1.20, 5: 1.10, 6: 1.00},
+        "hole_boost": 1.15,
+    },
+    "03": {  # 江戸川
+        "lane_mult": {1: 0.90, 2: 1.05, 3: 1.10, 4: 1.05, 5: 0.95, 6: 0.90},
+        "hole_boost": 1.10,
+    },
+    "24": {  # 大村
+        "lane_mult": {1: 1.20, 2: 1.00, 3: 0.90, 4: 0.85, 5: 0.75, 6: 0.65},
+        "hole_boost": 0.90,
+    },
+}
 
 
 def get_github_config():
@@ -90,14 +123,25 @@ def parse_racelist_boats(soup: BeautifulSoup):
     tbodies = soup.select("div.table1 table tbody")
     for idx, tbody in enumerate(tbodies[:6], start=1):
         text_all = " ".join(tbody.get_text(" ", strip=True).split())
+
         lane_match = re.search(r"\b([1-6])\b", text_all)
         lane = int(lane_match.group(1)) if lane_match else idx
 
         rank_match = re.search(r"\b(A1|A2|B1|B2)\b", text_all)
         rank = rank_match.group(1) if rank_match else "-"
 
+        pct_matches = re.findall(r"\b(\d{1,2}\.\d{2})\b", text_all)
+        win_rate = None
+        motor_2ren = None
+        for val_str in pct_matches:
+            val = float(val_str)
+            if 1.00 <= val <= 9.99 and win_rate is None:
+                win_rate = val
+            elif 10.00 <= val <= 95.00 and motor_2ren is None:
+                motor_2ren = val
+
         motor_no = "-"
-        motor_match = re.search(r"(?:モーター|モータ)?\s*(\d{1,3})\s+\d+\.\d{2}%", text_all)
+        motor_match = re.search(r"(?:モーター|モータ)?\s*(\d{1,3})\s+\d+\.\d{2}", text_all)
         if motor_match:
             motor_no = motor_match.group(1)
         else:
@@ -114,7 +158,9 @@ def parse_racelist_boats(soup: BeautifulSoup):
             "艇番": lane,
             "選手名": racer_name,
             "ランク": rank,
+            "勝率": win_rate,
             "モーター": motor_no,
+            "モーター2連率": motor_2ren,
             "展示タイム": None,
         })
     return boats
@@ -161,7 +207,38 @@ def fetch_race_bundle(target_date: date, jcd: str, rno: int, fetch_entry=True, f
         "trifecta": trifecta,
     }
 
-def build_predictions(boats):
+
+def calc_history_ratio(racer_name: str, lane: int, jcd: str) -> float:
+    store = st.session_state.get("race_store", {})
+    matched = 0
+    top2_hits = 0
+    for item in store.values():
+        if item.get("jcd") != jcd:
+            continue
+        trifecta = item.get("trifecta", "")
+        if not trifecta:
+            continue
+        parts = trifecta.split("-")
+        for b in item.get("boats", []):
+            if b.get("選手名") == racer_name or b.get("艇番") == lane:
+                matched += 1
+                if str(b.get("艇番")) in parts[:2]:
+                    top2_hits += 1
+    if matched == 0:
+        return 0.50
+    return min(1.0, max(0.1, (top2_hits / matched) * 0.8 + 0.2))
+
+
+def calc_venue_ratio(lane: int, rank: str, motor_2ren, jcd: str) -> float:
+    profile = VENUE_PROFILES.get(jcd, {"lane_mult": {}, "hole_boost": 1.0})
+    mult = profile.get("lane_mult", {}).get(lane, 1.0)
+    motor_bonus = 0.15 if (isinstance(motor_2ren, (int, float)) and motor_2ren >= 40.0) else 0.0
+    rank_bonus = 0.15 if rank in ("A1", "A2") else 0.0
+    raw = (0.45 + motor_bonus + rank_bonus) * mult
+    return min(1.0, max(0.05, raw))
+
+
+def build_predictions(boats, jcd: str = "02"):
     if not boats:
         return {"本命": "-", "中穴": "-", "大穴": "-", "table": pd.DataFrame()}
 
@@ -170,36 +247,75 @@ def build_predictions(boats):
 
     scored = []
     for b in boats:
-        lane = b["艇番"]
-        rank_pt = RANK_SCORE.get(b.get("ランク", "-"), 10.0)
-        lane_pt = LANE_BONUS.get(lane, 5.0)
-        ex = b.get("展示タイム")
-        ex_pt = max(0.0, 25.0 - (ex - min_ex) * 120.0) if (ex is not None and min_ex is not None) else 10.0
-        motor_num = int(b["モーター"]) if str(b.get("モーター", "")).isdigit() else 0
-        motor_pt = (motor_num % 15) * 0.6
+        lane = int(b["艇番"])
+        rank = b.get("ランク", "-")
 
-        total = round(rank_pt + lane_pt + ex_pt + motor_pt, 2)
+        win_rate = b.get("勝率")
+        if isinstance(win_rate, (int, float)):
+            win_ratio = min(1.0, max(0.05, (win_rate - 3.0) / 5.0))
+        else:
+            win_ratio = RANK_RATIO.get(rank, 0.50)
+        pt_win = round(WEIGHTS["win_rate"] * win_ratio, 2)
+
+        rank_ratio = RANK_RATIO.get(rank, 0.50)
+        pt_rank = round(WEIGHTS["rank"] * rank_ratio, 2)
+
+        venue_mult = VENUE_PROFILES.get(jcd, {}).get("lane_mult", {}).get(lane, 1.0)
+        lane_ratio = min(1.0, max(0.05, BASE_LANE_RATIO.get(lane, 0.3) * venue_mult))
+        pt_lane = round(WEIGHTS["lane"] * lane_ratio, 2)
+
+        m2 = b.get("モーター2連率")
+        if isinstance(m2, (int, float)):
+            motor_ratio = min(1.0, max(0.05, (m2 - 15.0) / 45.0))
+        else:
+            m_num = int(b["モーター"]) if str(b.get("モーター", "")).isdigit() else 0
+            motor_ratio = ((m_num % 10) + 1) / 10.0
+        pt_motor = round(WEIGHTS["motor_2ren"] * motor_ratio, 2)
+
+        ex = b.get("展示タイム")
+        if isinstance(ex, (int, float)) and min_ex is not None:
+            ex_ratio = min(1.0, max(0.05, 1.0 - (ex - min_ex) * 8.0))
+        else:
+            ex_ratio = 0.50
+        pt_ex = round(WEIGHTS["exhibition"] * ex_ratio, 2)
+
+        hist_ratio = calc_history_ratio(b.get("選手名", ""), lane, jcd)
+        pt_hist = round(WEIGHTS["history"] * hist_ratio, 2)
+
+        venue_ratio = calc_venue_ratio(lane, rank, m2, jcd)
+        pt_venue = round(WEIGHTS["venue"] * venue_ratio, 2)
+
+        total = round(pt_win + pt_rank + pt_lane + pt_motor + pt_ex + pt_hist + pt_venue, 2)
+
         scored.append({
             "艇番": lane,
             "選手名": b["選手名"],
-            "ランク": b["ランク"],
+            "ランク": rank,
+            "勝率": f"{win_rate:.2f}" if isinstance(win_rate, (int, float)) else "-",
             "モーター": b["モーター"],
-            "展示タイム": ex if ex is not None else "-",
-            "スコア": total,
+            "2連率": f"{m2:.1f}%" if isinstance(m2, (int, float)) else "-",
+            "展示": f"{ex:.2f}" if isinstance(ex, (int, float)) else "-",
+            "合計点": total,
         })
 
-    df = pd.DataFrame(scored).sort_values("スコア", ascending=False).reset_index(drop=True)
+    df = pd.DataFrame(scored).sort_values("合計点", ascending=False).reset_index(drop=True)
     top_lanes = [int(x) for x in df["艇番"].tolist()]
     honmei = f"{top_lanes[0]}-{top_lanes[1]}-{top_lanes[2]}" if len(top_lanes) >= 3 else "-"
 
-    mid_pool = [x for x in top_lanes if x != 1]
-    chuuana = f"{mid_pool[0]}-{top_lanes[0]}-{mid_pool[1]}" if len(mid_pool) >= 2 else honmei
+    hole_boost = VENUE_PROFILES.get(jcd, {}).get("hole_boost", 1.0)
+    mid_candidates = [x for x in top_lanes if x != 1]
+    if hole_boost >= 1.1 and len(mid_candidates) >= 2:
+        chuuana = f"{mid_candidates[0]}-{mid_candidates[1]}-{top_lanes[0]}"
+    elif len(mid_candidates) >= 2:
+        chuuana = f"{mid_candidates[0]}-{top_lanes[0]}-{mid_candidates[1]}"
+    else:
+        chuuana = honmei
 
-    outer_pool = [x for x in [4, 5, 6, 3, 2, 1] if x in top_lanes]
+    outer_order = [4, 5, 6, 3, 2, 1] if hole_boost >= 1.1 else [5, 6, 4, 3, 2, 1]
+    outer_pool = [x for x in outer_order if x in top_lanes]
     ooana = f"{outer_pool[0]}-{outer_pool[1]}-{outer_pool[2]}" if len(outer_pool) >= 3 else honmei
 
     return {"本命": honmei, "中穴": chuuana, "大穴": ooana, "table": df}
-
 
 def upsert_race_store(hd_str: str, jcd: str, rno: int, bundle: dict):
     key = f"{hd_str}_{jcd}_{rno}"
@@ -216,26 +332,12 @@ def upsert_race_store(hd_str: str, jcd: str, rno: int, bundle: dict):
     }
 
 
-def save_day_to_github(hd_str: str, jcd: str, suffix: str = "draft"):
-    venue_name = VENUES.get(jcd, jcd)
-    day_items = [
-        v for k, v in st.session_state["race_store"].items()
-        if k.startswith(f"{hd_str}_{jcd}_")
-    ]
-    rel_path = f"{suffix}/{hd_str}_{jcd}.json"
-    return github_put_file(
-        rel_path,
-        json.dumps(day_items, ensure_ascii=False, indent=2),
-        f"chore: save {suffix} {hd_str} {venue_name}",
-    )
-
-
 def collect_day_results(hd_str: str, jcd: str):
     rows = []
     for r in range(1, 13):
         item = st.session_state["race_store"].get(f"{hd_str}_{jcd}_{r}")
         if item and item.get("boats"):
-            pred = build_predictions(item["boats"])
+            pred = build_predictions(item["boats"], jcd)
             trifecta = item.get("trifecta", "")
             hit = (trifecta == pred["本命"]) if trifecta else None
             rows.append({
@@ -251,96 +353,196 @@ def collect_day_results(hd_str: str, jcd: str):
     return pd.DataFrame(rows)
 
 
+def build_day_csv(hd_str: str, jcd: str):
+    venue_name = VENUES.get(jcd, jcd)
+    records = []
+    for r in range(1, 13):
+        item = st.session_state["race_store"].get(f"{hd_str}_{jcd}_{r}")
+        if item and item.get("boats"):
+            pred = build_predictions(item["boats"], jcd)
+            trifecta = item.get("trifecta", "")
+            for b in item["boats"]:
+                records.append({
+                    "日付": hd_str,
+                    "場コード": jcd,
+                    "競艇場": venue_name,
+                    "レース": f"{r}R",
+                    "艇番": b["艇番"],
+                    "選手名": b["選手名"],
+                    "ランク": b["ランク"],
+                    "勝率": b.get("勝率"),
+                    "モーター": b["モーター"],
+                    "モーター2連率": b.get("モーター2連率"),
+                    "展示タイム": b["展示タイム"],
+                    "本命予想": pred["本命"],
+                    "中穴予想": pred["中穴"],
+                    "大穴予想": pred["大穴"],
+                    "3連単結果": trifecta,
+                })
+    if not records:
+        return ""
+    buf = io.StringIO()
+    pd.DataFrame(records).to_csv(buf, index=False, encoding="utf-8-sig")
+    return buf.getvalue()
+
+
+def save_day_to_github(hd_str: str, jcd: str, folder: str = "drafts"):
+    venue_name = VENUES.get(jcd, jcd)
+    day_items = [
+        v for k, v in st.session_state["race_store"].items()
+        if k.startswith(f"{hd_str}_{jcd}_")
+    ]
+    json_ok, json_msg = github_put_file(
+        f"{folder}/{hd_str}_{jcd}.json",
+        json.dumps(day_items, ensure_ascii=False, indent=2),
+        f"chore: save {folder} json {hd_str} {venue_name}",
+    )
+    csv_text = build_day_csv(hd_str, jcd)
+    if csv_text:
+        csv_ok, csv_msg = github_put_file(
+            f"{folder}/{hd_str}_{jcd}.csv",
+            csv_text,
+            f"chore: save {folder} csv {hd_str} {venue_name}",
+        )
+        return json_ok and csv_ok, f"{json_msg} / {csv_msg}"
+    return json_ok, json_msg
+
+
+def render_2x2_nav():
+    if "active_view" not in st.session_state:
+        st.session_state["active_view"] = "predict"
+
+    r1c1, r1c2 = st.columns(2)
+    with r1c1:
+        label1 = "● 予測・データ取得" if st.session_state["active_view"] == "predict" else "予測・データ取得"
+        if st.button(label1, use_container_width=True, key="nav_predict"):
+            st.session_state["active_view"] = "predict"
+            st.rerun()
+    with r1c2:
+        label2 = "● 結果・的中率" if st.session_state["active_view"] == "results" else "結果・的中率"
+        if st.button(label2, use_container_width=True, key="nav_results"):
+            st.session_state["active_view"] = "results"
+            st.rerun()
+
+    r2c1, r2c2 = st.columns(2)
+    with r2c1:
+        label3 = "● グラフ" if st.session_state["active_view"] == "chart" else "グラフ"
+        if st.button(label3, use_container_width=True, key="nav_chart"):
+            st.session_state["active_view"] = "chart"
+            st.rerun()
+    with r2c2:
+        label4 = "● データ保存" if st.session_state["active_view"] == "save" else "データ保存"
+        if st.button(label4, use_container_width=True, key="nav_save"):
+            st.session_state["active_view"] = "save"
+            st.rerun()
+
+
+def render_3col_race_picker():
+    if "selected_rno" not in st.session_state:
+        st.session_state["selected_rno"] = 1
+
+    # 1R〜12R を iPhone 向けに 3列 × 4行 のボタン配列で配置
+    for row_start in range(1, 13, 3):
+        cols = st.columns(3)
+        for offset, col in enumerate(cols):
+            rno = row_start + offset
+            is_active = (st.session_state["selected_rno"] == rno)
+            btn_label = f"【{rno}R】" if is_active else f"{rno}R"
+            with col:
+                if st.button(btn_label, use_container_width=True, key=f"rno_btn_{rno}"):
+                    st.session_state["selected_rno"] = rno
+                    st.rerun()
+    return st.session_state["selected_rno"]
+
+
 def render_app():
-    st.set_page_config(page_title="Boatrace Predictor", layout="wide")
-    st.title("Boatrace Predictor")
+    st.set_page_config(page_title=APP_TITLE, layout="wide")
+    st.title(APP_TITLE)
 
     if "race_store" not in st.session_state:
         st.session_state["race_store"] = {}
-    if "active_page" not in st.session_state:
-        st.session_state["active_page"] = PAGE_OPTIONS[0]
 
-    page = st.radio("表示ページ", options=PAGE_OPTIONS, horizontal=True, key="active_page")
+    render_2x2_nav()
+    view = st.session_state["active_view"]
 
-    col1, col2, col3 = st.columns(3)
-    with col1:
+    # 開催日・競艇場・自動保存を 3列 で配置
+    top1, top2, top3 = st.columns(3)
+    with top1:
         selected_date = st.date_input("開催日", value=date(2026, 12, 12))
-    with col2:
+    with top2:
         selected_jcd = st.selectbox(
             "競艇場",
             options=list(VENUES.keys()),
             index=1,
             format_func=lambda k: f"{k} {VENUES[k]}",
         )
-    with col3:
-        selected_rno = st.selectbox("レース", options=list(range(1, 13)), index=0, format_func=lambda r: f"{r}R")
+    with top3:
+        auto_save = st.checkbox("自動GitHub保存", value=True)
+
+    # レース選択（1R〜12R）を 3列ボタン で配置
+    selected_rno = render_3col_race_picker()
 
     hd_str = selected_date.strftime("%Y%m%d")
     venue_name = VENUES.get(selected_jcd, selected_jcd)
-    auto_save = st.checkbox("取得後に GitHub へ自動保存する", value=True)
+    current = st.session_state["race_store"].get(f"{hd_str}_{selected_jcd}_{selected_rno}")
+    day_df = collect_day_results(hd_str, selected_jcd)
 
-    b1, b2, b3, b4 = st.columns(4)
-    with b1:
-        if st.button("出走表を取得（このR）", use_container_width=True):
-            with st.spinner("出走表を取得中..."):
-                bundle = fetch_race_bundle(selected_date, selected_jcd, selected_rno, fetch_entry=True, fetch_result=False)
-                upsert_race_store(hd_str, selected_jcd, selected_rno, bundle)
+    st.divider()
+
+    if view == "predict":
+        # 取得操作ボタンも iPhone 向けに 3列 で配置
+        b1, b2, b3 = st.columns(3)
+        with b1:
+            if st.button("出走表取得", use_container_width=True):
+                with st.spinner("出走表を取得中..."):
+                    bundle = fetch_race_bundle(selected_date, selected_jcd, selected_rno, fetch_entry=True, fetch_result=False)
+                    upsert_race_store(hd_str, selected_jcd, selected_rno, bundle)
+                    if auto_save:
+                        ok, msg = save_day_to_github(hd_str, selected_jcd, "drafts")
+                        (st.success if ok else st.warning)(msg)
+        with b2:
+            if st.button("結果取得", use_container_width=True):
+                with st.spinner("結果を取得中..."):
+                    bundle = fetch_race_bundle(selected_date, selected_jcd, selected_rno, fetch_entry=False, fetch_result=True)
+                    upsert_race_store(hd_str, selected_jcd, selected_rno, bundle)
+                    if auto_save:
+                        ok, msg = save_day_to_github(hd_str, selected_jcd, "results")
+                        (st.success if ok else st.warning)(msg)
+        with b3:
+            if st.button("全12R取得", use_container_width=True):
+                ok_entry = 0
+                ok_res = 0
+                with st.spinner("1R〜12Rを取得中..."):
+                    for r in range(1, 13):
+                        bundle = fetch_race_bundle(selected_date, selected_jcd, r, fetch_entry=True, fetch_result=True)
+                        upsert_race_store(hd_str, selected_jcd, r, bundle)
+                        if bundle["boats"]:
+                            ok_entry += 1
+                        if bundle["trifecta"]:
+                            ok_res += 1
+                st.success(f"{venue_name}（{selected_date}）完了：出走 {ok_entry}/12R、結果 {ok_res}/12R")
                 if auto_save:
                     ok, msg = save_day_to_github(hd_str, selected_jcd, "drafts")
                     (st.success if ok else st.warning)(msg)
 
-    with b2:
-        if st.button("結果を取得（このR）", use_container_width=True):
-            with st.spinner("結果を取得中..."):
-                bundle = fetch_race_bundle(selected_date, selected_jcd, selected_rno, fetch_entry=False, fetch_result=True)
-                upsert_race_store(hd_str, selected_jcd, selected_rno, bundle)
-                if auto_save:
-                    ok, msg = save_day_to_github(hd_str, selected_jcd, "results")
-                    (st.success if ok else st.warning)(msg)
-
-    with b3:
-        if st.button("全12R一括取得", use_container_width=True):
-            ok_entry = 0
-            ok_res = 0
-            with st.spinner("1R〜12Rの出走表・結果を取得中..."):
-                for r in range(1, 13):
-                    bundle = fetch_race_bundle(selected_date, selected_jcd, r, fetch_entry=True, fetch_result=True)
-                    upsert_race_store(hd_str, selected_jcd, r, bundle)
-                    if bundle["boats"]:
-                        ok_entry += 1
-                    if bundle["trifecta"]:
-                        ok_res += 1
-            st.success(f"{venue_name}（{selected_date}）全12R完了：出走表 {ok_entry}/12R、結果 {ok_res}/12R")
-            if auto_save:
-                ok, msg = save_day_to_github(hd_str, selected_jcd, "drafts")
-                (st.success if ok else st.warning)(msg)
-
-    with b4:
-        if st.button("手動でGitHub保存", use_container_width=True):
-            ok, msg = save_day_to_github(hd_str, selected_jcd, "drafts")
-            (st.success if ok else st.warning)(msg)
-
-    st.divider()
-    current = st.session_state["race_store"].get(f"{hd_str}_{selected_jcd}_{selected_rno}")
-    day_df = collect_day_results(hd_str, selected_jcd)
-
-    if page == "予想":
         if not current or not current.get("boats"):
-            st.info("出走表データがまだありません。「出走表を取得（このR）」または「全12R一括取得」を押してください。")
+            st.info("出走表データがまだありません。「出走表取得」または「全12R取得」を押してください。")
             return
-        pred = build_predictions(current["boats"])
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("本命", pred["本命"])
-        m2.metric("中穴", pred["中穴"])
-        m3.metric("大穴", pred["大穴"])
-        m4.metric("結果（3連単）", current.get("trifecta") or "未取得")
+
+        pred = build_predictions(current["boats"], selected_jcd)
+        p1, p2, p3 = st.columns(3)
+        p1.metric("本命", pred["本命"])
+        p2.metric("中穴", pred["中穴"])
+        p3.metric("大穴", pred["大穴"])
+
+        st.caption(f"3連単結果：{current.get('trifecta') or '未取得'}")
         st.subheader(f"{venue_name} {selected_rno}R 出走表")
         st.dataframe(pred["table"], use_container_width=True, hide_index=True)
 
-    elif page == "結果・的中率":
+    elif view == "results":
         st.subheader(f"{venue_name}（{selected_date}）結果・的中率")
         if day_df.empty:
-            st.info("まだレースデータがありません。「全12R一括取得」または「結果を取得（このR）」を実行してください。")
+            st.info("まだデータがありません。「予測・データ取得」から取得を実行してください。")
             return
         done_df = day_df[day_df["結果あり"] == 1]
         if not done_df.empty:
@@ -350,20 +552,19 @@ def render_app():
             st.caption("結果（3連単）が取得されると的中率が計算されます。")
         st.dataframe(day_df[["R", "本命予想", "中穴予想", "大穴予想", "結果", "本命的中"]], use_container_width=True, hide_index=True)
 
-    elif page == "グラフ":
-        st.subheader(f"{venue_name}（{selected_date}）成績グラフ")
+    elif view == "chart":
+        st.subheader(f"{venue_name}（{selected_date}）的中グラフ")
         done_df = day_df[day_df["結果あり"] == 1] if not day_df.empty else pd.DataFrame()
         if done_df.empty:
-            st.info("グラフ表示に必要な結果データがまだありません。結果を取得してからご確認ください。")
+            st.info("グラフ表示に必要な結果データがまだありません。")
             return
-        chart_df = done_df.set_index("R")[["的中フラグ"]]
-        st.bar_chart(chart_df)
+        st.bar_chart(done_df.set_index("R")[["的中フラグ"]])
 
-    elif page == "データ保存":
-        st.subheader("GitHub 保存・セッション状態")
+    elif view == "save":
+        st.subheader("データ保存（GitHub / ダウンロード）")
         cfg = get_github_config()
         if cfg:
-            st.success(f"GitHub 設定有効：{cfg['owner']}/{cfg['repo']}（branch: {cfg['branch']}, dir: {cfg['base_dir']}）")
+            st.success(f"GitHub 連携有効：{cfg['owner']}/{cfg['repo']}（{cfg['branch']} / {cfg['base_dir']}）")
         else:
             st.warning("GitHub 設定（[github] の token / owner / repo）が secrets に見つかりません。")
 
@@ -371,10 +572,33 @@ def render_app():
             v for k, v in st.session_state["race_store"].items()
             if k.startswith(f"{hd_str}_{selected_jcd}_")
         ]
-        st.write(f"現在のセッション内レース数（{venue_name} {selected_date}）：{len(day_items)} / 12R")
-        if st.button("現在の対象日データを GitHub へ保存する", key="save_page_btn"):
-            ok, msg = save_day_to_github(hd_str, selected_jcd, "drafts")
-            (st.success if ok else st.warning)(msg)
+        st.write(f"保持中の対象日レース数（{venue_name} {selected_date}）：{len(day_items)} / 12R")
+
+        s1, s2, s3 = st.columns(3)
+        with s1:
+            if st.button("GitHub保存", use_container_width=True):
+                ok, msg = save_day_to_github(hd_str, selected_jcd, "drafts")
+                (st.success if ok else st.warning)(msg)
+        with s2:
+            csv_data = build_day_csv(hd_str, selected_jcd)
+            st.download_button(
+                "CSV保存",
+                data=csv_data.encode("utf-8-sig"),
+                file_name=f"{hd_str}_{selected_jcd}.csv",
+                mime="text/csv",
+                disabled=not bool(csv_data),
+                use_container_width=True,
+            )
+        with s3:
+            json_data = json.dumps(day_items, ensure_ascii=False, indent=2) if day_items else ""
+            st.download_button(
+                "JSON保存",
+                data=json_data.encode("utf-8"),
+                file_name=f"{hd_str}_{selected_jcd}.json",
+                mime="application/json",
+                disabled=not bool(json_data),
+                use_container_width=True,
+            )
 
 
 if __name__ == "__main__":
