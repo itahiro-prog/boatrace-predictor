@@ -448,40 +448,49 @@ def _extract_6_boat_tbodies(html_text: str) -> List[object]:
 
 def _extract_boat_text_blocks(html_text: str) -> List[str]:
     """
-    出走表HTMLから1〜6号艇ごとのテキストブロックを抽出する。
-    tbody 単位で6艇揃わない場合は tr 単位やテーブル行から艇番（1〜6）を起点に集める。
+    出走表・直前情報HTMLから1〜6号艇ごとのテキストブロックを抽出する。
+    1艇が複数 tbody または複数 tr に分かれている場合も艇番単位で結合する。
     """
     soup = BeautifulSoup(html_text, "html.parser")
     boat_texts: Dict[int, List[str]] = {b: [] for b in range(1, 7)}
 
-    for tb in soup.select("div.table1 table tbody"):
+    current_boat: Optional[int] = None
+    for tb in soup.select("div.table1 table tbody, table tbody"):
         trs = tb.find_all("tr")
         found_boat: Optional[int] = None
         for tr in trs[:2]:
-            for td in tr.find_all(["td", "th"])[:3]:
-                txt = td.get_text(" ", strip=True)
+            for cell in tr.find_all(["td", "th"])[:3]:
+                txt = cell.get_text(" ", strip=True)
                 if txt in {"1", "2", "3", "4", "5", "6"}:
                     found_boat = int(txt)
                     break
             if found_boat is not None:
                 break
-        if found_boat is not None:
-            boat_texts[found_boat].append(re.sub(r"\s+", " ", tb.get_text(" ", strip=True)))
 
-    if all(len(boat_texts[b]) > 0 for b in range(1, 7)):
+        if found_boat is not None:
+            current_boat = found_boat
+
+        tb_text = re.sub(r"\s+", " ", tb.get_text(" ", strip=True))
+        if current_boat is not None and tb_text:
+            if tb_text not in boat_texts[current_boat]:
+                boat_texts[current_boat].append(tb_text)
+
+    if any(len(boat_texts[b]) > 0 for b in range(1, 7)):
         return [" / ".join(boat_texts[b]) for b in range(1, 7)]
 
+    current_boat = None
     for tr in soup.select("div.table1 table tr, table tr"):
         cells = [re.sub(r"\s+", " ", c.get_text(" ", strip=True)) for c in tr.find_all(["td", "th"])]
         if not cells:
             continue
-        found_boat = None
         for c in cells[:2]:
             if c in {"1", "2", "3", "4", "5", "6"}:
-                found_boat = int(c)
+                current_boat = int(c)
                 break
-        if found_boat is not None:
-            boat_texts[found_boat].append(" | ".join(cells))
+        if current_boat is not None:
+            row_str = " | ".join(cells)
+            if row_str not in boat_texts[current_boat]:
+                boat_texts[current_boat].append(row_str)
 
     if any(len(boat_texts[b]) > 0 for b in range(1, 7)):
         return [" / ".join(boat_texts[b]) for b in range(1, 7)]
@@ -658,6 +667,7 @@ def run_official_fetch_test(
 
     return result
 
+
 def fetch_single_race_data_fast(
     venue: str,
     race_date: str,
@@ -757,6 +767,25 @@ def fetch_single_race_data_fast(
             else:
                 summary_parts.append(f"結果なし({diag_res})")
 
+    parsed_items: Dict[int, Dict[str, str]] = {}
+    for line in preview_lines:
+        m_b = re.match(
+            r"^([1-6])号艇:\s*ランク=([^/]+)\s*/\s*勝率=([^/]+)\s*/\s*2連率=(.+)$",
+            line.strip(),
+        )
+        if m_b:
+            b_idx = int(m_b.group(1))
+            parsed_items[b_idx] = {
+                "rank": "" if m_b.group(2).strip() == "-" else m_b.group(2).strip().upper(),
+                "winrate": "" if m_b.group(3).strip() == "-" else m_b.group(3).strip(),
+                "motor2ren": "" if m_b.group(4).strip() == "-" else m_b.group(4).strip(),
+            }
+
+    st.session_state["_last_parsed_items"] = {
+        "venue": venue,
+        "race_no": safe_r,
+        "boats": parsed_items,
+    }
     st.session_state["_last_parsed_preview"] = preview_lines
     st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(venue)
     _sync_race_keys_from_cache(venue, safe_r)
