@@ -2330,7 +2330,7 @@ if page_mode == "🎯 予想・入力":
     except Exception:
         prev_pred_date_obj = pd.to_datetime(default_today).date()
 
-    today = date.today()
+    today = datetime.date.today()
 if "race_store" not in st.session_state:
     st.session_state["race_store"] = {}
 if "history_auto_loaded" not in st.session_state:
