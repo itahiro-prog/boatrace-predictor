@@ -573,7 +573,7 @@ def _fetch_single_race_bulk_worker(
 ) -> Tuple[int, Dict[int, str], Dict[int, str], Dict[int, str], str, bool, str]:
     with requests.Session() as sess:
         html_list, diag_list = _fetch_official_html_with_diag(
-            "racelist", venue, race_date, r_no, session=sess, timeout_sec=4.0
+            "racelist", venue, race_date, r_no, session=sess, timeout_sec=8.0
         )
         p_wr: Dict[int, str] = {}
         p_rk: Dict[int, str] = {}
