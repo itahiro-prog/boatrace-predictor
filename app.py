@@ -676,6 +676,29 @@ def fetch_all_12r_bulk_fast(
     return racelist_ok, result_ok, logs
 # ▲ ここまで新しく貼り付けた部分
 
+sync_all_draft_and_meta_to_github(
+            venue=venue,
+            race_date=race_date,
+            target_race_no=cur_r,
+            push_github=push_github_on_finish and (racelist_ok > 0 or result_ok > 0),
+            guest_id=guest_id,
+        )
+
+        return racelist_ok, result_ok, logs
+
+
+# ▼ ここにそのまま貼り付ける
+def _debug_fetch_1r_only(venue: str, race_date: str):
+    with requests.Session() as sess:
+        html_list, diag_list = _fetch_official_html_with_diag(
+            "racelist", venue, race_date, 1, session=sess, timeout_sec=10.0
+        )
+        p_wr, p_rk, p_m2 = parse_racelist_winrate_rank_and_motor2ren(html_list) if html_list else ({}, {}, {})
+    return diag_list, bool(html_list), p_rk, p_wr, p_m2
+# ▲ ここまで
+
+
+# （元々あった次の関数：ここは消さずに残す）
 
 def fetch_available_exhibits_fast(
     venue: str,
