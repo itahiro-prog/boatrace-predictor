@@ -570,8 +570,27 @@ def _fetch_single_race_bulk_worker(
     venue: str,
     race_date: str,
     r_no: int,
-) -> ...:
-    ...
+) -> Tuple[int, Dict[int, str], Dict[int, str], Dict[int, str], str, bool, str]:
+    with requests.Session() as sess:
+        html_list, diag_list = _fetch_official_html_with_diag(
+            "racelist", venue, race_date, r_no, session=sess, timeout_sec=4.0
+        )
+        p_wr: Dict[int, str] = {}
+        p_rk: Dict[int, str] = {}
+        p_m2: Dict[int, str] = {}
+        got_list = False
+        if html_list:
+            p_wr, p_rk, p_m2 = parse_racelist_winrate_rank_and_motor2ren(html_list)
+            got_list = any(
+                bool(p_rk.get(b) or p_wr.get(b) or p_m2.get(b))
+                for b in range(1, 7)
+            )
+
+        html_res, _ = _fetch_official_html_with_diag(
+            "raceresult", venue, race_date, r_no, session=sess, timeout_sec=3.5
+        )
+        sanrentan_val = parse_raceresult_sanrentan(html_res) if html_res else ""
+
     return r_no, p_wr, p_rk, p_m2, sanrentan_val, got_list, diag_list
 
 
@@ -581,7 +600,79 @@ def fetch_all_12r_bulk_fast(
     guest_id: Optional[str] = None,
     push_github_on_finish: bool = False,
 ) -> Tuple[int, int, List[str]]:
-    ...
+    """
+    全12Rの「全国勝率・ランク・モーター2連率」と「確定済みの3連単結果」を並列取得する。
+    完了後に1回だけドラフト・メタ情報を保存する。
+    """
+    r_cache = _ensure_venue_rank_cache(venue)
+    m_cache, _ = _ensure_venue_motor_exhibit_cache(venue)
+    w_cache = _ensure_venue_winrate_cache(venue)
+    res_cache = _ensure_race_results_cache(venue)
+
+    racelist_ok = 0
+    result_ok = 0
+    per_race_logs: Dict[int, str] = {}
+    completed_count = 0
+
+    prog = st.progress(0.0, text=f"{venue}（{race_date}）全12Rデータを一括取得中...")
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        futures = {
+            executor.submit(_fetch_single_race_bulk_worker, venue, race_date, r_no): r_no
+            for r_no in range(1, 13)
+        }
+        for fut in as_completed(futures):
+            r_no = futures[fut]
+            try:
+                _, p_wr, p_rk, p_m2, sanrentan_val, got_list, diag_list = fut.result()
+            except Exception as exc:
+                per_race_logs[r_no] = f"{r_no}R:並列取得エラー({type(exc).__name__})/結果なし"
+                completed_count += 1
+                prog.progress(completed_count / 12.0, text=f"{venue} 全12R取得中（{completed_count}/12R完了）")
+                continue
+
+            for b_no in range(1, 7):
+                if p_rk.get(b_no):
+                    r_cache[r_no][b_no] = p_rk[b_no]
+                    st.session_state[rank_pick_key(venue, r_no, b_no)] = p_rk[b_no]
+                    st.session_state[light_rank_pick_key(venue, r_no, b_no)] = p_rk[b_no]
+                if p_wr.get(b_no):
+                    w_cache[r_no][b_no] = p_wr[b_no]
+                    st.session_state[winrate_num_key(venue, r_no, b_no)] = p_wr[b_no]
+                if p_m2.get(b_no):
+                    m_cache[r_no][b_no] = p_m2[b_no]
+                    st.session_state[motor_num_key(venue, r_no, b_no)] = p_m2[b_no]
+
+            if got_list:
+                racelist_ok += 1
+
+            col_name = COLUMNS[r_no - 1]
+            if sanrentan_val:
+                res_cache[col_name] = sanrentan_val
+                st.session_state[f"race_{col_name}"] = sanrentan_val
+                st.session_state[f"result_page_input_{venue}_{r_no}"] = sanrentan_val
+                result_ok += 1
+                per_race_logs[r_no] = f"{r_no}R:出走{'OK' if got_list else diag_list}/結果({sanrentan_val})"
+            else:
+                per_race_logs[r_no] = f"{r_no}R:出走{'OK' if got_list else diag_list}/結果なし"
+
+            completed_count += 1
+            prog.progress(completed_count / 12.0, text=f"{venue} 全12R取得中（{completed_count}/12R完了）")
+
+    logs = [per_race_logs[r] for r in range(1, 13) if r in per_race_logs]
+
+    st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(venue)
+    cur_r = int(st.session_state.get("target_race_no", 1))
+    _sync_race_keys_from_cache(venue, cur_r)
+
+    sync_all_draft_and_meta_to_github(
+        venue=venue,
+        race_date=race_date,
+        target_race_no=cur_r,
+        push_github=push_github_on_finish and (racelist_ok > 0 or result_ok > 0),
+        guest_id=guest_id,
+    )
+
     return racelist_ok, result_ok, logs
 # ▲ ここまで新しく貼り付けた部分
 
