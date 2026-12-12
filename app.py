@@ -2499,6 +2499,9 @@ elif page_mode == "🏁 結果・判定":
         ok_rf, msg_rf = st.session_state["last_official_result_msg"]
         (st.success if ok_rf else st.warning)(msg_rf)
 
+    st.divider()
+
+# ▼ ここから新しく貼り付けた部分
     st.markdown(f"#### 📝 {target_race_no}R 実際の結果入力（ローカル即時保存）")
     res_cache = _ensure_race_results_cache(selected_venue)
     res_input_key = f"result_page_input_{selected_venue}_{target_race_no}"
@@ -2544,6 +2547,10 @@ elif page_mode == "🏁 結果・判定":
         if did_save:
             st.session_state["last_auto_save_msg"] = (ok_auto, msg_auto)
         st.rerun()
+# ▲ ここまで新しく貼り付けた部分
+
+# （元々あった次のブロック：ここは消さずに残す）
+    if "last_auto_save_msg" in st.session_state:
 
     current_race_raw = race_inputs[target_race_idx] if 0 <= target_race_idx < len(race_inputs) else ""
     hit_info = judge_race_hit(current_race_raw, favorites, mid_horses, dark_horses)
