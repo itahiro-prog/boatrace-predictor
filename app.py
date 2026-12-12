@@ -2310,9 +2310,12 @@ if page_mode == "🎯 予想・入力":
         d_msg, has_html, d_rk, d_wr, d_m2 = _debug_fetch_1r_only(selected_venue, race_date)
         st.info(f"1R診断: {d_msg} / HTMLあり: {has_html}")
         st.write({"rank": d_rk, "winrate": d_wr, "motor2": d_m2})
-        _raw_html, _ = _fetch_official_html_with_diag(
-            f"https://www.boatrace.jp/owpc/pc/race/racelist?rno=1&jcd={selected_venue}&hd={race_date}"
-        )
+        _url_1r = f"https://www.boatrace.jp/owpc/pc/race/racelist?rno=1&jcd={selected_venue}&hd={race_date}"
+        try:
+            _diag_res = _fetch_official_html_with_diag(_url_1r)
+            _raw_html = _diag_res[0] if isinstance(_diag_res, (tuple, list)) and len(_diag_res) >= 1 else ""
+        except Exception:
+            _raw_html = ""
         if _raw_html:
             _tbs = _extract_6_boat_tbodies(_raw_html)
             st.text_area(
