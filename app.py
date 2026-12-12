@@ -2324,18 +2324,7 @@ if page_mode == "🎯 予想・入力":
                 height=120,
             )
     
-        rl_cnt, rs_cnt, bulk_logs = fetch_all_12r_bulk_fast(
-            venue=selected_venue,
-            race_date=race_date,
-            guest_id=active_gid,
-            push_github_on_finish=is_auto_github_push_enabled(),
-        )
-        st.session_state["last_official_fetch_msg"] = (
-            rl_cnt > 0 or rs_cnt > 0,
-            f"{selected_venue}（{race_date}）：出走表 {rl_cnt}/12R 取得・確定結果 {rs_cnt}/12R 取得しました。",
-        )
-        st.session_state["last_official_bulk_details"] = bulk_logs
-        st.rerun()
+        
 
     st.markdown("#### ⏱️ 直前展示タイム取得（取得できる状態になっているレースのみ）")
     if st.button(
