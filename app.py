@@ -2269,15 +2269,23 @@ if page_mode == "🎯 予想・入力":
 
     st.markdown("#### ⚡ 全12R 一括取得（全国勝率・ランク・モーター2連率・確定結果）")
     if st.button(
-        f"📥 {selected_venue}（{race_date}）全12Rデータを一括取得",
-        key=f"fetch_all_12r_bulk_{selected_venue}",
-        type="primary",
-        use_container_width=True,
-    ):
-    if st.button("🧪 1R単発通信テスト"):
-        d_msg, has_html, d_rk, d_wr, d_m2 = _debug_fetch_1r_only(selected_venue, race_date)
-        st.info(f"1R診断: {d_msg} / HTMLあり: {has_html}")
-        st.write({"rank": d_rk, "winrate": d_wr, "motor2": d_m2})
+    f"📥 {selected_venue}（{race_date}）全12Rデータを一括取得",
+    key=f"fetch_all_12r_bulk_{selected_venue}",
+    type="primary",
+    use_container_width=True,
+):
+    rl_cnt, rs_cnt, bulk_logs = fetch_all_12r_bulk_fast(
+        venue=selected_venue,
+        race_date=race_date,
+        guest_id=guest_id,
+        push_github_on_finish=is_auto_github_push_enabled(),
+    )
+    # （ここには元からあった結果表示・ログ表示のコードが続きます）
+
+if st.button("🧪 1R単発通信テスト"):
+    d_msg, has_html, d_rk, d_wr, d_m2 = _debug_fetch_1r_only(selected_venue, race_date)
+    st.info(f"1R診断: {d_msg} / HTMLあり: {has_html}")
+    st.write({"rank": d_rk, "winrate": d_wr, "motor2": d_m2})
     
         rl_cnt, rs_cnt, bulk_logs = fetch_all_12r_bulk_fast(
             venue=selected_venue,
