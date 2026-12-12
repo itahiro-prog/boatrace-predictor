@@ -599,6 +599,11 @@ def fetch_available_exhibits_fast(
     _, e_cache = _ensure_venue_motor_exhibit_cache(venue)
     ex_ok = 0
     logs: List[str] = []
+    racelist_ok = 0
+    racelist_ok = 0
+    result_ok = 0
+    per_race_logs: Dict[int, str] = {}
+    completed_count = 0
     prog = st.progress(0.0, text=f"{venue}（{race_date}）公開中の展示タイムを確認中...")
 
     with requests.Session() as sess:
