@@ -2269,6 +2269,7 @@ if page_mode == "🎯 予想・入力":
         type="primary",
         use_container_width=True,
     ):
+        guest_id = st.session_state.get("guest_id") or "guest"
         rl_cnt, rs_cnt, bulk_logs = fetch_all_12r_bulk_fast(
             venue=selected_venue,
             race_date=race_date,
