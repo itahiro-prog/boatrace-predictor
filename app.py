@@ -54,7 +54,7 @@ PAGE_OPTIONS: List[str] = [
 ]
 
 PAGE_META: List[Tuple[str, str, str]] = [
-    ("🎯 予想・入力", "🎯 予想・入力", "全12R一括取得・展示取得・ランク/勝率/2連率・予想"),
+    ("🎯 予想・入力", "🎯 予想・入力", "全12R一括/単発取得・展示取得・ランク/勝率/2連率・予想"),
     ("🏁 結果・判定", "🏁 結果・判定", "3連単結果の入力・取得・的中判定"),
     ("📊 成績・グラフ", "📊 成績・グラフ", "艇番別集計・着順/3連率グラフ"),
     ("☁️ データ・保存", "☁️ データ・保存", "ドラフト同期・まとめ反映＆クリア"),
@@ -601,6 +601,102 @@ def _fetch_single_race_bulk_worker(
         sanrentan_val = parse_raceresult_sanrentan(html_res) if html_res else ""
 
     return r_no, p_wr, p_rk, p_m2, sanrentan_val, got_list, diag_list
+
+
+def fetch_single_race_all_data(
+    venue: str,
+    race_date: str,
+    race_no: int,
+    guest_id: Optional[str] = None,
+    push_github_on_finish: bool = False,
+) -> Tuple[bool, str, List[str]]:
+    """
+    指定した1レース（race_no）の「出走表（ランク・勝率・モーター2連率）」「展示タイム」「確定3連単」を単発取得して反映する。
+    """
+    safe_r = max(1, min(12, int(race_no)))
+    resolved_guest_id = guest_id or st.session_state.get("guest_id") or "guest"
+
+    r_cache = _ensure_venue_rank_cache(venue)
+    m_cache, e_cache = _ensure_venue_motor_exhibit_cache(venue)
+    w_cache = _ensure_venue_winrate_cache(venue)
+    res_cache = _ensure_race_results_cache(venue)
+
+    logs: List[str] = []
+    got_list = False
+    got_ex = False
+    sanrentan_val = ""
+
+    with requests.Session() as sess:
+        html_list, diag_list = _fetch_official_html_with_diag(
+            "racelist", venue, race_date, safe_r, session=sess, timeout_sec=20.0
+        )
+        if html_list:
+            p_wr, p_rk, p_m2 = parse_racelist_winrate_rank_and_motor2ren(html_list)
+            for b_no in range(1, 7):
+                if p_rk.get(b_no):
+                    r_cache[safe_r][b_no] = p_rk[b_no]
+                    st.session_state[rank_pick_key(venue, safe_r, b_no)] = p_rk[b_no]
+                    st.session_state[light_rank_pick_key(venue, safe_r, b_no)] = p_rk[b_no]
+                    got_list = True
+                if p_wr.get(b_no):
+                    w_cache[safe_r][b_no] = p_wr[b_no]
+                    st.session_state[winrate_num_key(venue, safe_r, b_no)] = p_wr[b_no]
+                    got_list = True
+                if p_m2.get(b_no):
+                    m_cache[safe_r][b_no] = p_m2[b_no]
+                    st.session_state[motor_num_key(venue, safe_r, b_no)] = p_m2[b_no]
+                    got_list = True
+        logs.append(f"{safe_r}R出走表:{'OK' if got_list else diag_list}")
+
+        time.sleep(0.4)
+
+        html_before, diag_before = _fetch_official_html_with_diag(
+            "beforeinfo", venue, race_date, safe_r, session=sess, timeout_sec=20.0
+        )
+        if html_before:
+            p_ex = parse_beforeinfo_exhibits(html_before)
+            for b_no in range(1, 7):
+                if p_ex.get(b_no):
+                    e_cache[safe_r][b_no] = p_ex[b_no]
+                    st.session_state[exhibit_pick_key(venue, safe_r, b_no)] = p_ex[b_no]
+                    got_ex = True
+        logs.append(f"{safe_r}R展示:{'OK' if got_ex else f'未発表/対象外({diag_before})'}")
+
+        time.sleep(0.4)
+
+        html_res, diag_res = _fetch_official_html_with_diag(
+            "raceresult", venue, race_date, safe_r, session=sess, timeout_sec=20.0
+        )
+        if html_res:
+            sanrentan_val = parse_raceresult_sanrentan(html_res)
+        col_name = COLUMNS[safe_r - 1]
+        if sanrentan_val:
+            res_cache[col_name] = sanrentan_val
+            st.session_state[f"race_{col_name}"] = sanrentan_val
+            st.session_state[f"result_page_input_{venue}_{safe_r}"] = sanrentan_val
+            logs.append(f"{safe_r}R結果:{sanrentan_val}")
+        else:
+            logs.append(f"{safe_r}R結果:未確定/なし({diag_res})")
+
+    st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(venue)
+    _sync_race_keys_from_cache(venue, safe_r)
+
+    any_ok = got_list or got_ex or bool(sanrentan_val)
+    if any_ok:
+        sync_all_draft_and_meta_to_github(
+            venue=venue,
+            race_date=race_date,
+            target_race_no=safe_r,
+            push_github=push_github_on_finish,
+            guest_id=resolved_guest_id,
+        )
+
+    parts_msg: List[str] = []
+    parts_msg.append(f"出走表{'取得済' if got_list else '未取得'}")
+    parts_msg.append(f"展示{'取得済' if got_ex else '未発表'}")
+    parts_msg.append(f"結果({sanrentan_val})" if sanrentan_val else "結果未確定")
+    summary = f"{venue} {safe_r}R（{race_date}）：" + " / ".join(parts_msg) + " を反映しました。"
+    return any_ok, summary, logs
 
 
 def fetch_all_12r_bulk_fast(
@@ -2341,12 +2437,30 @@ if page_mode == "🎯 予想・入力":
     else:
         race_date = picked_date_str
 
-    st.markdown("#### ⚡ 全12R 一括取得（全国勝率・ランク・モーター2連率・確定結果）")
+    st.markdown("#### ⚡ データ取得（選択中の1レース単発 ／ 全12R一括）")
+
+    if st.button(
+        f"🎯 {selected_venue} {target_race_no}R だけを取得（出走表・展示・結果）",
+        key=f"fetch_single_race_btn_{selected_venue}_{target_race_no}",
+        type="primary",
+        use_container_width=True,
+    ):
+        with st.spinner(f"{selected_venue} {target_race_no}R（{race_date}）のデータを取得中..."):
+            ok_1r, msg_1r, logs_1r = fetch_single_race_all_data(
+                venue=selected_venue,
+                race_date=race_date,
+                race_no=target_race_no,
+                guest_id=active_gid,
+                push_github_on_finish=is_auto_github_push_enabled(),
+            )
+        st.session_state["last_official_fetch_msg"] = (ok_1r, msg_1r)
+        st.session_state["last_official_bulk_details"] = logs_1r
+        st.rerun()
 
     if st.button(
         f"📥 {selected_venue}（{race_date}）全12Rデータを一括取得",
         key=f"fetch_all_12r_bulk_{selected_venue}",
-        type="primary",
+        type="secondary",
         use_container_width=True,
     ):
         guest_id = st.session_state.get("guest_id") or "guest"
@@ -3039,4 +3153,3 @@ else:
 
     render_page_grid_switcher("bottom_data")
 # ==================== [4/4 end] ====================
-
