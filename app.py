@@ -486,7 +486,7 @@ def parse_racelist_winrate_rank_and_motor2ren(
         motor_2ren[boat_no] = ""
         src_text = text_block if "text_block" in locals() else tail
         m_motor = re.search(
-            r"\b\d{1,3}\s+(\d+\.\d{2})\s+\d+\.\d{2}\s+\d{1,3}\s+\d+\.\d{2}\s+\d+\.\d{2}\b",
+            r"(?<!\d)\d{1,3}\s+(\d{1,3}\.\d{2})\s+\d{1,3}\.\d{2}\s+\d{1,3}\s+\d{1,3}\.\d{2}\s+\d{1,3}\.\d{2}",
             src_text,
         )
         if m_motor:
