@@ -2274,6 +2274,11 @@ if page_mode == "🎯 予想・入力":
         type="primary",
         use_container_width=True,
     ):
+        if st.button("🧪 1R単発通信テスト"):
+    d_msg, has_html, d_rk, d_wr, d_m2 = _debug_fetch_1r_only(selected_venue, race_date)
+    st.info(f"1R診断: {d_msg} / HTMLあり: {has_html}")
+    st.write({"rank": d_rk, "winrate": d_wr, "motor2": d_m2})
+    
         rl_cnt, rs_cnt, bulk_logs = fetch_all_12r_bulk_fast(
             venue=selected_venue,
             race_date=race_date,
