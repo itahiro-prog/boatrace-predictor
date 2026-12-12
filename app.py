@@ -616,7 +616,7 @@ def fetch_all_12r_bulk_fast(
 
     prog = st.progress(0.0, text=f"{venue}（{race_date}）全12Rデータを一括取得中...")
 
-    with ThreadPoolExecutor(max_workers=4) as executor:
+    with ThreadPoolExecutor(max_workers=2) as executor:
         futures = {
             executor.submit(_fetch_single_race_bulk_worker, venue, race_date, r_no): r_no
             for r_no in range(1, 13)
