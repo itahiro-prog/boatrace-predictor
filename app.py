@@ -2309,7 +2309,7 @@ if page_mode == "🎯 予想・入力":
         d_msg, has_html, d_rk, d_wr, d_m2 = _debug_fetch_1r_only(selected_venue, race_date)
         st.info(f"1R診断: {d_msg} / HTMLあり: {has_html}")
         st.write({"rank": d_rk, "winrate": d_wr, "motor2": d_m2})
-    if st.button("🧪 1R単発通信テスト"):
+    if st.button("🧪 1R単発通信テスト", key=f"debug_1r_test_{selected_venue}"):
         d_msg, has_html, d_rk, d_wr, d_m2 = _debug_fetch_1r_only(selected_venue, race_date)
         st.info(f"1R診断: {d_msg} / HTMLあり: {has_html}")
         st.write({"rank": d_rk, "winrate": d_wr, "motor2": d_m2})
