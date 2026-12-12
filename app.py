@@ -2275,28 +2275,7 @@ if page_mode == "🎯 予想・入力":
             guest_id=guest_id,
             push_github_on_finish=is_auto_github_push_enabled(),
         )
-        # （ここには元からあった結果表示・ログ表示のコードが続きます）
-
-    if st.button("🧪 1R単発通信テスト", key=f"debug_1r_test_{selected_venue}"):
-        d_msg, has_html, d_rk, d_wr, d_m2 = _debug_fetch_1r_only(selected_venue, race_date)
-        st.info(f"1R診断: {d_msg} / HTMLあり: {has_html}")
-        st.write({"rank": d_rk, "winrate": d_wr, "motor2": d_m2})
-        try:
-            with requests.Session() as _s:
-                _h_list, _ = _fetch_official_html_with_diag(
-                    "racelist", selected_venue, race_date, 1, session=_s, timeout_sec=20.0
-                )
-            _html_1r = _h_list[0] if isinstance(_h_list, (tuple, list)) and _h_list else (_h_list or "")
-            _tbs = _extract_6_boat_tbodies(_html_1r) if _html_1r else []
-            st.text_area(
-                "1号艇 text_block 確認用",
-                _tbs[0].get_text(" ", strip=True) if _tbs else "tbodyなし",
-                height=120,
-            )
-        except Exception as _e:
-            st.text_area("1号艇 text_block 確認用", f"取得エラー: {_e}", height=120)
-    
-    
+        # （ここには元からあった結果表示・ログ表示のコードが続きます）    
         
 
     st.markdown("#### ⏱️ 直前展示タイム取得（取得できる状態になっているレースのみ）")
