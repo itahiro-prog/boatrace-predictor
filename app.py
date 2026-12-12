@@ -990,7 +990,7 @@ def apply_draft_bulk_text_to_cache(venue: str, bulk_ranks_text: str) -> None:
 # ==================== [2/4 END] ====================
 
 
-# ==================== [3/4 START] ====================
+# ==================== [3/4A START] ====================
 def get_race_rank_map(
     parsed_race_ranks: List[List[str]],
     race_idx: int = 0,
@@ -1529,6 +1529,13 @@ components.html(
 default_today = pd.Timestamp.today().strftime("%Y-%m-%d")
 
 
+# ==================== [3/4A END] ====================
+
+
+
+# ==================== [3/4B START] ====================
+
+
 def get_query_guest_id() -> str:
     try:
         raw = st.query_params.get("guest", "")
@@ -1954,10 +1961,11 @@ if "_pending_page_switch" in st.session_state:
     pending_p = st.session_state.pop("_pending_page_switch")
     if pending_p in PAGE_OPTIONS:
         st.session_state["active_page"] = pending_p
-# ==================== [3/4 END] ====================
+# ==================== [3/4B END] ====================
 
 
-# ==================== [4/4 START] ====================
+
+# ==================== [4/4A START] ====================
 def _set_target_race(race_num: int, next_page: Optional[str] = None) -> None:
     new_r = max(1, min(12, int(race_num)))
     st.session_state["target_race_no"] = new_r
@@ -2425,6 +2433,15 @@ if page_mode == "🎯 予想・入力":
         race_winrates=current_race_winrates,
     )
 
+
+# ==================== [4/4A END] ====================
+    
+
+
+    
+# ==================== [4/4B START] ====================
+    
+    
     st.subheader(f"🔎 予想プレビュー：{selected_venue} {target_race_no}R（勝率3:ランク2:枠2:2連率1:展示1:流れ1）")
     col_p1, col_p2, col_p3 = st.columns(3)
     with col_p1:
@@ -2885,5 +2902,5 @@ else:
             st.warning(f"{msg}")
 
     render_page_grid_switcher("bottom_data")
-# ==================== [4/4 END] ====================
+# ==================== [4/4B END] ====================
 
