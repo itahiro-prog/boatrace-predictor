@@ -1179,14 +1179,15 @@ def predict_sanrentan(
             for b3 in top_boats:
                 if b3 in (b1, b2):
                     continue
+                    
                 combo = f"{b1}-{b2}-{b3}"
                 past_hits = combo_cnt.get(combo, 0)
-                prob_score = (
-                    (score_map[b1] / total_boat_score)
-                    * (score_map[b2] / total_boat_score)
-                    * (score_map[b3] / total_boat_score)
-                    * 1000.0
-                )
+                p1 = score_map[b1] / total_boat_score
+                rem12 = max(1e-9, total_boat_score - score_map[b1])
+                p2 = score_map[b2] / rem12
+                rem123 = max(1e-9, total_boat_score - score_map[b1] - score_map[b2])
+                p3 = score_map[b3] / rem123
+                prob_score = p1 * p2 * p3 * 100.0
                 fav_score = round(prob_score + past_hits * 1.2, 2)
 
                 ranks_3 = [
