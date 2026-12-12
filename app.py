@@ -684,7 +684,7 @@ sync_all_draft_and_meta_to_github(
             guest_id=guest_id,
         )
 
-        return racelist_ok, result_ok, logs
+return racelist_ok, result_ok, logs
 
 
 # ▼ ここにそのまま貼り付ける
