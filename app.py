@@ -705,7 +705,7 @@ def fetch_all_12r_bulk_fast(
 def _debug_fetch_1r_only(venue: str, race_date: str):
     with requests.Session() as sess:
         html_list, diag_list = _fetch_official_html_with_diag(
-            "racelist", venue, race_date, 1, session=sess, timeout_sec=10.0
+            "racelist", venue, race_date, 1, session=sess, timeout_sec=20.0
         )
         p_wr, p_rk, p_m2 = parse_racelist_winrate_rank_and_motor2ren(html_list) if html_list else ({}, {}, {})
     return diag_list, bool(html_list), p_rk, p_wr, p_m2
