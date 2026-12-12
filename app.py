@@ -507,7 +507,7 @@ if m_motor:
             if 0.0 <= val <= 100.0:
                 motor_2ren[boat_no] = f"{val:.2f}" 
 
-    return winrates, ranks, motor_2ren
+return winrates, ranks, motor_2ren
 
 
 def parse_beforeinfo_exhibits(html_text: str) -> Dict[int, str]:
