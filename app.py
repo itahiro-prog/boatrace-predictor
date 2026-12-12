@@ -2549,8 +2549,6 @@ elif page_mode == "🏁 結果・判定":
         st.rerun()
 # ▲ ここまで新しく貼り付けた部分
 
-# （元々あった次のブロック：ここは消さずに残す）
-    if "last_auto_save_msg" in st.session_state:
 
     current_race_raw = race_inputs[target_race_idx] if 0 <= target_race_idx < len(race_inputs) else ""
     hit_info = judge_race_hit(current_race_raw, favorites, mid_horses, dark_horses)
