@@ -2307,19 +2307,19 @@ if page_mode == "🎯 予想・入力":
 
     
     if st.button("🧪 1R単発通信テスト", key=f"debug_1r_test_{selected_venue}"):
-    d_msg, has_html, d_rk, d_wr, d_m2 = _debug_fetch_1r_only(selected_venue, race_date)
-    st.info(f"1R診断: {d_msg} / HTMLあり: {has_html}")
-    st.write({"rank": d_rk, "winrate": d_wr, "motor2": d_m2})
-    _raw_html, _ = _fetch_official_html_with_diag(
-        f"https://www.boatrace.jp/owpc/pc/race/racelist?rno=1&jcd={selected_venue}&hd={race_date}"
-    )
-    if _raw_html:
-        _tbs = _extract_6_boat_tbodies(_raw_html)
-        st.text_area(
-            "1号艇 text_block 確認用",
-            _tbs[0].get_text(" ", strip=True) if _tbs else "tbodyなし",
-            height=120,
+        d_msg, has_html, d_rk, d_wr, d_m2 = _debug_fetch_1r_only(selected_venue, race_date)
+        st.info(f"1R診断: {d_msg} / HTMLあり: {has_html}")
+        st.write({"rank": d_rk, "winrate": d_wr, "motor2": d_m2})
+        _raw_html, _ = _fetch_official_html_with_diag(
+            f"https://www.boatrace.jp/owpc/pc/race/racelist?rno=1&jcd={selected_venue}&hd={race_date}"
         )
+        if _raw_html:
+            _tbs = _extract_6_boat_tbodies(_raw_html)
+            st.text_area(
+                "1号艇 text_block 確認用",
+                _tbs[0].get_text(" ", strip=True) if _tbs else "tbodyなし",
+                height=120,
+            )
     
         rl_cnt, rs_cnt, bulk_logs = fetch_all_12r_bulk_fast(
             venue=selected_venue,
