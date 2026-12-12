@@ -485,7 +485,7 @@ def parse_racelist_winrate_rank_and_motor2ren(
         # 3) モーター2連率
         motor_2ren[boat_no] = ""
         m_motor = re.search(
-            r"(?<!\d)\d{1,3}\s+(\d{1,3}\.\d{2})\s+\d{1,3}\.\d{2}\s+\d{1,3}\s+\d{1,3}\.\d{2}\s+\d{1,3}\.\d{2}",
+            r"(?<!\d)(?:[1-9]\d{0,2})\s+([1-9]?\d\.\d{2})\s+\d{1,3}\.\d{2}\s+(?:[1-9]\d{0,2})\s+\d{1,3}\.\d{2}\s+\d{1,3}\.\d{2}",
             text_block,
         )
         if m_motor:
