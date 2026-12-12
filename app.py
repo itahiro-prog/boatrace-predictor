@@ -483,31 +483,18 @@ def parse_racelist_winrate_rank_and_motor2ren(
                 winrates[boat_no] = all_dec[0]
 
         # 3) モーター2連率
-motor_2ren[boat_no] = ""
-src_text = text_block if "text_block" in locals() else tail
-m_motor = re.search(
-    r"\b\d{1,3}\s+(\d+\.\d{2})\s+\d+\.\d{2}\s+\d{1,3}\s+\d+\.\d{2}\s+\d+\.\d{2}\b",
-    src_text,
-)
-if m_motor:
-    val = float(m_motor.group(1))
-    if 0.0 <= val <= 100.0:
-        motor_2ren[boat_no] = f"{val:.2f}"
-                    
-   # 3) モーター2連率（公式順: [0]全国2連率, [1]全国3連率, [2]当地2連率, [3]当地3連率, [4]モーター2連率）
-    pct_matches = re.findall(r"(\d{1,3}\.\d{2})\s*%?", tail)
-    if len(pct_matches) >= 5:
-        val = float(pct_matches[4])
-        if 0.0 <= val <= 100.0:
-            motor_2ren[boat_no] = f"{val:.2f}"
-    else:
-        two_dec_tail = re.findall(r"(?<!\d)(\d{1,2}\.\d{2})(?!\d)", tail)
-        if len(two_dec_tail) >= 5:
-            val = float(two_dec_tail[4])
+        motor_2ren[boat_no] = ""
+        src_text = text_block if "text_block" in locals() else tail
+        m_motor = re.search(
+            r"\b\d{1,3}\s+(\d+\.\d{2})\s+\d+\.\d{2}\s+\d{1,3}\s+\d+\.\d{2}\s+\d+\.\d{2}\b",
+            src_text,
+        )
+        if m_motor:
+            val = float(m_motor.group(1))
             if 0.0 <= val <= 100.0:
-                motor_2ren[boat_no] = f"{val:.2f}" 
-
-return winrates, ranks, motor_2ren
+                motor_2ren[boat_no] = f"{val:.2f}"
+                       
+    return winrates, ranks, motor_2ren
 
 
 def parse_beforeinfo_exhibits(html_text: str) -> Dict[int, str]:
