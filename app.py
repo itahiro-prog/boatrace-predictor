@@ -2559,17 +2559,28 @@ elif page_mode == "🏁 結果・判定":
 
     st.markdown(f"#### 📝 {target_race_no}R 実際の結果入力（ローカル即時保存）")
     res_cache = _ensure_race_results_cache(selected_venue)
-    prev_val = str(res_cache.get(target_col, ""))
+    res_input_key = f"result_page_input_{selected_venue}_{target_race_no}"
+    race_state_key = f"race_{target_col}"
+
+    cached_val = str(res_cache.get(target_col, ""))
+    session_race_val = str(st.session_state.get(race_state_key, cached_val))
+    latest_val = session_race_val if session_race_val != cached_val else cached_val
+
+    if res_input_key not in st.session_state:
+        st.session_state[res_input_key] = latest_val
+    elif st.session_state[res_input_key] != latest_val and latest_val != cached_val:
+        st.session_state[res_input_key] = latest_val
+
+    prev_val = str(st.session_state[res_input_key])
     entered_res = st.text_input(
         f"{target_race_no}R 確定結果（3連単・例: 1-2-3 または 123）",
-        value=prev_val,
-        key=f"result_page_input_{selected_venue}_{target_race_no}",
+        key=res_input_key,
         placeholder="例: 1-2-3 または 123",
     )
 
-    if entered_res != prev_val:
+    if entered_res != cached_val or entered_res != session_race_val:
         res_cache[target_col] = entered_res
-        st.session_state[f"race_{target_col}"] = entered_res
+        st.session_state[race_state_key] = entered_res
         race_inputs[target_race_idx] = entered_res
 
         push_gh = is_auto_github_push_enabled()
@@ -2590,12 +2601,7 @@ elif page_mode == "🏁 結果・判定":
         )
         if did_save:
             st.session_state["last_auto_save_msg"] = (ok_auto, msg_auto)
-            st.rerun()
-
-    if "last_auto_save_msg" in st.session_state:
-        ok_a, msg_a = st.session_state["last_auto_save_msg"]
-        if msg_a:
-            (st.success if ok_a else st.warning)(msg_a)
+        st.rerun()
 
     current_race_raw = race_inputs[target_race_idx] if 0 <= target_race_idx < len(race_inputs) else ""
     hit_info = judge_race_hit(current_race_raw, favorites, mid_horses, dark_horses)
