@@ -14,6 +14,7 @@ import requests
 import streamlit as st
 import streamlit.components.v1 as components
 from bs4 import BeautifulSoup
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 st.set_page_config(
     page_title="競艇当てるくん",
@@ -564,84 +565,25 @@ def parse_raceresult_sanrentan(html_text: str) -> str:
     return ""
 
 
+# ▼ ここから新しく貼り付けた部分
+def _fetch_single_race_bulk_worker(
+    venue: str,
+    race_date: str,
+    r_no: int,
+) -> ...:
+    ...
+    return r_no, p_wr, p_rk, p_m2, sanrentan_val, got_list, diag_list
+
+
 def fetch_all_12r_bulk_fast(
     venue: str,
     race_date: str,
     guest_id: Optional[str] = None,
     push_github_on_finish: bool = False,
 ) -> Tuple[int, int, List[str]]:
-    """
-    全12Rの「全国勝率・ランク・モーター2連率」と「確定済みの3連単結果」を一括取得する。
-    高速化のためループ内のドラフト保存・GitHub同期は廃止し、完了後に1回だけ保存する。
-    """
-    r_cache = _ensure_venue_rank_cache(venue)
-    m_cache, _ = _ensure_venue_motor_exhibit_cache(venue)  # モーター2連率を m_cache に格納
-    w_cache = _ensure_venue_winrate_cache(venue)
-    res_cache = _ensure_race_results_cache(venue)
-
-    racelist_ok = 0
-    result_ok = 0
-    logs: List[str] = []
-
-    prog = st.progress(0.0, text=f"{venue}（{race_date}）全12Rデータを一括取得中...")
-
-    with requests.Session() as sess:
-        for r_no in range(1, 13):
-            html_list, diag_list = _fetch_official_html_with_diag(
-                "racelist", venue, race_date, r_no, session=sess, timeout_sec=4.0
-            )
-            got_list = False
-            if html_list:
-                p_wr, p_rk, p_m2 = parse_racelist_winrate_rank_and_motor2ren(html_list)
-                for b_no in range(1, 7):
-                    if p_rk.get(b_no):
-                        r_cache[r_no][b_no] = p_rk[b_no]
-                        st.session_state[rank_pick_key(venue, r_no, b_no)] = p_rk[b_no]
-                        st.session_state[light_rank_pick_key(venue, r_no, b_no)] = p_rk[b_no]
-                        got_list = True
-                    if p_wr.get(b_no):
-                        w_cache[r_no][b_no] = p_wr[b_no]
-                        st.session_state[winrate_num_key(venue, r_no, b_no)] = p_wr[b_no]
-                        got_list = True
-                    if p_m2.get(b_no):
-                        m_cache[r_no][b_no] = p_m2[b_no]
-                        st.session_state[motor_num_key(venue, r_no, b_no)] = p_m2[b_no]
-                        got_list = True
-
-            if got_list:
-                racelist_ok += 1
-
-            # 確定結果の確認（raceresult）
-            html_res, _ = _fetch_official_html_with_diag(
-                "raceresult", venue, race_date, r_no, session=sess, timeout_sec=3.5
-            )
-            sanrentan_val = parse_raceresult_sanrentan(html_res) if html_res else ""
-            col_name = COLUMNS[r_no - 1]
-            if sanrentan_val:
-                res_cache[col_name] = sanrentan_val
-                st.session_state[f"race_{col_name}"] = sanrentan_val
-                st.session_state[f"result_page_input_{venue}_{r_no}"] = sanrentan_val
-                result_ok += 1
-                logs.append(f"{r_no}R:出走{'OK' if got_list else diag_list}/結果({sanrentan_val})")
-            else:
-                logs.append(f"{r_no}R:出走{'OK' if got_list else diag_list}/結果なし")
-
-            prog.progress(r_no / 12.0, text=f"{venue} 全12R取得中（{r_no}/12R完了）")
-
-    st.session_state["bulk_ranks_text"] = cache_to_draft_bulk_text(venue)
-    cur_r = int(st.session_state.get("target_race_no", 1))
-    _sync_race_keys_from_cache(venue, cur_r)
-
-    # ループ内保存を廃止し、全12R終了後にまとめて1回だけ保存
-    sync_all_draft_and_meta_to_github(
-        venue=venue,
-        race_date=race_date,
-        target_race_no=cur_r,
-        push_github=push_github_on_finish and (racelist_ok > 0 or result_ok > 0),
-        guest_id=guest_id,
-    )
-
+    ...
     return racelist_ok, result_ok, logs
+# ▲ ここまで新しく貼り付けた部分
 
 
 def fetch_available_exhibits_fast(
