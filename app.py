@@ -508,12 +508,18 @@ def parse_racelist_winrate_rank_and_motor2ren(
                     found_m2 = True
                     break
                     
-    if not found_m2:
-        two_dec_tail = re.findall(r"\b([1-9]\.[0-9]{2}|[1-8][0-9]\.[0-9]{2})\b", tail)
+   # 3) モーター2連率（公式順: [0]全国2連率, [1]全国3連率, [2]当地2連率, [3]当地3連率, [4]モーター2連率）
+    pct_matches = re.findall(r"(\d{1,3}\.\d{2})\s*%?", tail)
+    if len(pct_matches) >= 5:
+        val = float(pct_matches[4])
+        if 0.0 <= val <= 100.0:
+            motor_2ren[boat_no] = f"{val:.2f}"
+    else:
+        two_dec_tail = re.findall(r"(?<!\d)(\d{1,2}\.\d{2})(?!\d)", tail)
         if len(two_dec_tail) >= 5:
             val = float(two_dec_tail[4])
             if 0.0 <= val <= 100.0:
-                motor_2ren[boat_no] = f"{val:.2f}"
+                motor_2ren[boat_no] = f"{val:.2f}" 
 
     return winrates, ranks, motor_2ren
 
