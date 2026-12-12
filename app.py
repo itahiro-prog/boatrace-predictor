@@ -677,14 +677,14 @@ def fetch_all_12r_bulk_fast(
 # ▲ ここまで新しく貼り付けた部分
 
 sync_all_draft_and_meta_to_github(
-            venue=venue,
-            race_date=race_date,
-            target_race_no=cur_r,
-            push_github=push_github_on_finish and (racelist_ok > 0 or result_ok > 0),
-            guest_id=guest_id,
-        )
+        venue=venue,
+        race_date=race_date,
+        target_race_no=cur_r,
+        push_github=push_github_on_finish and (racelist_ok > 0 or result_ok > 0),
+        guest_id=guest_id,
+    )
 
-return racelist_ok, result_ok, logs
+    return racelist_ok, result_ok, logs
 
 
 # ▼ ここにそのまま貼り付ける
